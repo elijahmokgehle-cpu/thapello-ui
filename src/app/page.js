@@ -23,6 +23,7 @@ import SavedProjectsList from "./components/SavedProjectsList";
 import ProjectIntelligenceProfile from "./components/ProjectIntelligenceProfile";
 import IntelligencePreviewPanel from "./components/IntelligencePreviewPanel";
 import { analyzeProjectProfile } from "./lib/intelligence/rulesEngine";
+import { calculateBoqTotals } from "./lib/boq/calculateBoqTotals";
 
 export default function Page() {
   const router = useRouter();
@@ -70,12 +71,7 @@ export default function Page() {
   }, [loading, user, router]);
 
   useEffect(() => {
-    const total = boq.reduce(
-      (sum, item) => sum + Number(item.total || 0),
-      0
-    );
-
-    setGrandTotal(total);
+    setGrandTotal(calculateBoqTotals(boq).grandTotal);
   }, [boq]);
 
   const generateBOQ = async () => {
@@ -119,16 +115,11 @@ export default function Page() {
   };
 
   const updateItem = (index, field, value) => {
-    const updated = [...boq];
+    const updated = boq.map((item, itemIndex) =>
+      itemIndex === index ? { ...item, [field]: value } : item
+    );
 
-    updated[index][field] = value;
-
-    const qty = Number(updated[index].qty || 0);
-    const rate = Number(updated[index].rate || 0);
-
-    updated[index].total = qty * rate;
-
-    setBoq(updated);
+    setBoq(calculateBoqTotals(updated).items);
   };
 
   const addItem = () => {

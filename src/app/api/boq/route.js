@@ -1,4 +1,8 @@
 import { buildGenerationContext } from "../../lib/boq/buildGenerationContext.js";
+import { buildBoqDocument } from "../../lib/boq/buildBoqDocument.js";
+import { validateBoqItems } from "../../lib/boq/boqItemContract.js";
+import { calculateBoqTotals } from "../../lib/boq/calculateBoqTotals.js";
+import { generateBoqItems } from "../../lib/boq/generateBoqItems.js";
 import { selectBoqStructure } from "../../lib/boq/selectBoqStructure.js";
 
 const PROFILE_FIELDS = [
@@ -31,19 +35,35 @@ export async function POST(request) {
 
     const generationContext = buildGenerationContext(body);
     const selectedStructure = selectBoqStructure(generationContext);
+    const generatedItems = generateBoqItems({
+      ...generationContext,
+      selectedStructure,
+    });
+    const generatedItemsValidation = validateBoqItems(generatedItems);
 
-    // Quantities and rates remain the existing manual BOQ workflow.
-    const items = [
+    // Preserve the existing manual BOQ workflow until approved generation
+    // mappings exist.
+    const legacyItems = [
       { name: "Concrete", qty: 10, unit: "m³", rate: 100, total: 1000 },
       { name: "Bricks", qty: 500, unit: "pcs", rate: 2, total: 1000 },
     ];
-
-    const grandTotal = items.reduce((sum, item) => sum + item.total, 0);
+    const hasValidGeneratedItems =
+      Array.isArray(generatedItems) &&
+      generatedItems.length > 0 &&
+      generatedItemsValidation.valid;
+    const { items, grandTotal } = calculateBoqTotals(
+      hasValidGeneratedItems ? generatedItems : legacyItems
+    );
+    const boqDocument = buildBoqDocument({
+      sections: selectedStructure,
+      items,
+    });
 
     return new Response(
       JSON.stringify({
         items,
         grandTotal,
+        boqDocument,
         generationContext: {
           ...generationContext,
           selectedStructure,
