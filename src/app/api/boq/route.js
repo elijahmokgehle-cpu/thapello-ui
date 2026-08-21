@@ -1,13 +1,38 @@
- // app/api/boq/route.js
+import { buildGenerationContext } from "../../lib/boq/buildGenerationContext.js";
+import { selectBoqStructure } from "../../lib/boq/selectBoqStructure.js";
+
+const PROFILE_FIELDS = [
+  "projectType",
+  "buildingCategory",
+  "constructionMethod",
+  "qualityLevel",
+];
+
+function invalidProfileFields(body) {
+  return PROFILE_FIELDS.filter(
+    (field) => body[field] !== undefined && typeof body[field] !== "string"
+  );
+}
+
 export async function POST(request) {
   try {
-    const body = await request.json(); // parse JSON body
-    const { projectName, area, location, intelligenceAnalysis } = body;
+    const body = await request.json();
+    const invalidFields = invalidProfileFields(body);
 
-    // Intelligence context received for future QS-driven BOQ rules
-    // Currently stored for foundation; will be used in advanced BOQ generation logic
+    if (invalidFields.length > 0) {
+      return new Response(
+        JSON.stringify({
+          error: "Invalid project profile fields",
+          fields: invalidFields,
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
 
-    // Dummy BOQ response for testing
+    const generationContext = buildGenerationContext(body);
+    const selectedStructure = selectBoqStructure(generationContext);
+
+    // Quantities and rates remain the existing manual BOQ workflow.
     const items = [
       { name: "Concrete", qty: 10, unit: "m³", rate: 100, total: 1000 },
       { name: "Bricks", qty: 500, unit: "pcs", rate: 2, total: 1000 },
@@ -16,7 +41,14 @@ export async function POST(request) {
     const grandTotal = items.reduce((sum, item) => sum + item.total, 0);
 
     return new Response(
-      JSON.stringify({ items, grandTotal }),
+      JSON.stringify({
+        items,
+        grandTotal,
+        generationContext: {
+          ...generationContext,
+          selectedStructure,
+        },
+      }),
       { status: 200, headers: { "Content-Type": "application/json" } }
     );
   } catch (err) {

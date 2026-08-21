@@ -1,205 +1,391 @@
-// QS Intelligence Rules Engine (foundation)
-// This module provides a simple, rule-based analyzer for project intelligence.
-// It is intentionally lightweight and contains deterministic rules to be
-// expanded later. Do NOT connect to external AI APIs here. This is a
-// foundational layer for future QS intelligence features.
+// QS Intelligence Rules Engine — Phase 2.1 Foundation
+//
+// Deterministic, local rule-based analyzer for project intelligence.
+// Pipeline position:
+//   Project Profile → Rules Engine → Construction Intelligence
+//
+// Future phases may extend downstream with BOQ intelligence, quantity/rate
+// logic, and final BOQ assembly. Do NOT connect external AI APIs here.
 
-export function analyzeProjectProfile({
-  projectType = "",
-  buildingCategory = "",
-  constructionMethod = "",
-  qualityLevel = "",
-} = {}) {
-  // Normalize inputs to predictable casing
-  const pt = (projectType || "").toString();
-  const bc = (buildingCategory || "").toString();
-  const cm = (constructionMethod || "").toString();
-  const ql = (qualityLevel || "").toString();
+/** @typedef {"empty" | "partial" | "complete"} ProfileCompleteness */
 
-  // Determine construction complexity and labour intensity from project type
-  let constructionComplexity = "Medium";
-  let labourIntensity = "Medium";
+/** @typedef {Object} ProjectProfileInput
+ * @property {string} [projectType]
+ * @property {string} [buildingCategory]
+ * @property {string} [constructionMethod]
+ * @property {string} [qualityLevel]
+ */
 
-  switch (pt) {
-    case "Residential":
-      constructionComplexity = "Medium";
-      labourIntensity = "Medium";
-      break;
-    case "Commercial":
-      constructionComplexity = "High";
-      labourIntensity = "High";
-      break;
-    case "Industrial":
-      constructionComplexity = "High";
-      labourIntensity = "High";
-      break;
-    case "Infrastructure":
-      constructionComplexity = "Very High";
-      labourIntensity = "High";
-      break;
-    case "Renovation":
-      constructionComplexity = "Variable";
-      labourIntensity = "Medium";
-      break;
-    default:
-      // keep defaults
-      break;
+/** @typedef {Object} ConstructionIntelligenceAssessment
+ * @property {string} constructionComplexity
+ * @property {string} costLevel
+ * @property {string} labourIntensity
+ * @property {string[]} materialProfile
+ */
+
+/** @typedef {Object} ConstructionIntelligence
+ * @property {string} version
+ * @property {ProfileCompleteness} profileCompleteness
+ * @property {ProjectProfileInput} normalizedProfile
+ * @property {ConstructionIntelligenceAssessment} assessment
+ * @property {string[]} recommendations
+ */
+
+/** @typedef {Object} ProjectIntelligenceResult
+ * @property {string} constructionComplexity
+ * @property {string} costLevel
+ * @property {string[]} materialProfile
+ * @property {string} labourIntensity
+ * @property {string[]} recommendations
+ * @property {string} engineVersion
+ * @property {ProfileCompleteness} profileCompleteness
+ * @property {ConstructionIntelligence} constructionIntelligence
+ */
+
+export const ENGINE_VERSION = "2.1.0";
+
+// Values aligned with ProjectIntelligenceProfile.jsx option lists.
+const KNOWN_PROFILE_VALUES = {
+  projectType: new Set([
+    "Residential",
+    "Commercial",
+    "Industrial",
+    "Infrastructure",
+    "Renovation",
+  ]),
+  buildingCategory: new Set([
+    "House",
+    "Apartment",
+    "Office",
+    "Retail",
+    "Warehouse",
+    "Other",
+  ]),
+  constructionMethod: new Set([
+    "Brick and mortar",
+    "Reinforced concrete frame",
+    "Steel structure",
+    "Modular",
+  ]),
+  qualityLevel: new Set(["Economy", "Standard", "Premium", "Luxury"]),
+};
+
+const DEFAULT_COMPLEXITY = "Medium";
+const DEFAULT_LABOUR_INTENSITY = "Medium";
+const DEFAULT_COST_LEVEL = "Standard";
+
+const PROJECT_TYPE_RULES = {
+  Residential: { constructionComplexity: "Medium", labourIntensity: "Medium" },
+  Commercial: { constructionComplexity: "High", labourIntensity: "High" },
+  Industrial: { constructionComplexity: "High", labourIntensity: "High" },
+  Infrastructure: {
+    constructionComplexity: "Very High",
+    labourIntensity: "High",
+  },
+  Renovation: {
+    constructionComplexity: "Variable",
+    labourIntensity: "Medium",
+  },
+};
+
+const QUALITY_LEVEL_RULES = {
+  Economy: "Economy",
+  Standard: "Standard",
+  Premium: "Premium",
+  Luxury: "Luxury",
+};
+
+const BUILDING_CATEGORY_MATERIALS = {
+  House: ["Brickwork", "Concrete", "Standard finishes"],
+  Apartment: ["Brickwork", "Concrete", "Standard finishes"],
+  Office: ["Reinforced concrete", "Glazing and finishes"],
+  Retail: ["Reinforced concrete", "Glazing and finishes"],
+  Warehouse: ["Steel structure", "Concrete slab"],
+  Other: ["Mixed materials"],
+};
+
+const CONSTRUCTION_METHOD_MATERIALS = {
+  "Brick and mortar": ["Brickwork"],
+  "Reinforced concrete frame": ["Concrete", "Reinforcing steel"],
+  "Steel structure": ["Structural steel"],
+  Modular: ["Prefabricated modules"],
+};
+
+const PROJECT_TYPE_RECOMMENDATIONS = {
+  Residential: [
+    "Standard residential construction assumptions apply",
+    "Conventional labour allocation recommended",
+  ],
+  Commercial: [
+    "Allow for higher services and MEP complexity",
+    "Increased coordination requirements expected",
+    "Consider specialist subcontractors for compliance",
+  ],
+  Industrial: [
+    "Expect heavy civil works and specialist contractors",
+    "Review structural loading requirements",
+    "Consider heavy-duty finishes and safety specifications",
+  ],
+  Infrastructure: [
+    "Expect heavy civil works and specialist contractors",
+    "Allow extended timeframes for utility coordination",
+    "Plan for site access and logistics constraints",
+  ],
+  Renovation: [
+    "Factor in existing condition assessment",
+    "Plan for phased construction to maintain occupancy",
+    "Allow for unknowns in existing structures",
+  ],
+};
+
+const QUALITY_LEVEL_RECOMMENDATIONS = {
+  Luxury: [
+    "Plan for high-end finishes and durable specifications",
+    "Increased quality control and inspection requirements",
+  ],
+  Premium: [
+    "Specify quality-grade materials throughout",
+    "Enhanced finish standards recommended",
+  ],
+  Economy: [
+    "Optimize for cost-effective solutions",
+    "Consider value-engineering opportunities",
+  ],
+};
+
+const BUILDING_CATEGORY_RECOMMENDATIONS = {
+  Warehouse: [
+    "Optimize floor loading capacity specifications",
+    "Plan for utility distribution systems",
+  ],
+  Office: [
+    "Plan for higher MEP service zones",
+    "Consider future-proofing for tenant fit-out",
+  ],
+  Retail: [
+    "Plan for higher MEP service zones",
+    "Consider future-proofing for tenant fit-out",
+  ],
+};
+
+const CONSTRUCTION_METHOD_RECOMMENDATIONS = {
+  Modular: [
+    "Investigate factory lead times for prefabricated modules",
+    "Plan for site logistics and assembly sequencing",
+  ],
+  "Steel structure": [
+    "Coordinate structural erection and weather protection",
+    "Plan for specialist crane and bolting teams",
+  ],
+  "Reinforced concrete frame": [
+    "Allow time for formwork, cure cycles, and striking",
+    "Coordinate concrete pours and curing requirements",
+  ],
+};
+
+const INFRASTRUCTURE_MATERIALS = [
+  "Heavy civil concrete",
+  "Asphalt",
+  "Structural steel",
+];
+
+const RENOVATION_MATERIALS = [
+  "Selective repairs",
+  "Match existing finishes",
+];
+
+/**
+ * Normalize a profile field: trim whitespace and accept only known values.
+ * Unknown or blank values resolve to an empty string (unspecified).
+ *
+ * @param {string} value
+ * @param {Set<string>} knownValues
+ * @returns {string}
+ */
+function normalizeField(value, knownValues) {
+  const normalized = (value ?? "").toString().trim();
+  if (!normalized) {
+    return "";
   }
+  return knownValues.has(normalized) ? normalized : "";
+}
 
-  // Determine cost level from quality level
-  let costLevel = "Standard";
-  switch (ql) {
-    case "Economy":
-      costLevel = "Economy";
-      break;
-    case "Standard":
-      costLevel = "Standard";
-      break;
-    case "Premium":
-      costLevel = "Premium";
-      break;
-    case "Luxury":
-      costLevel = "Luxury";
-      break;
-    default:
-      break;
+/**
+ * @param {ProjectProfileInput} input
+ * @returns {ProjectProfileInput}
+ */
+export function normalizeProjectProfile(input = {}) {
+  return {
+    projectType: normalizeField(
+      input.projectType,
+      KNOWN_PROFILE_VALUES.projectType
+    ),
+    buildingCategory: normalizeField(
+      input.buildingCategory,
+      KNOWN_PROFILE_VALUES.buildingCategory
+    ),
+    constructionMethod: normalizeField(
+      input.constructionMethod,
+      KNOWN_PROFILE_VALUES.constructionMethod
+    ),
+    qualityLevel: normalizeField(
+      input.qualityLevel,
+      KNOWN_PROFILE_VALUES.qualityLevel
+    ),
+  };
+}
+
+/**
+ * @param {ProjectProfileInput} profile
+ * @returns {ProfileCompleteness}
+ */
+function deriveProfileCompleteness(profile) {
+  const fields = [
+    profile.projectType,
+    profile.buildingCategory,
+    profile.constructionMethod,
+    profile.qualityLevel,
+  ];
+  const providedCount = fields.filter(Boolean).length;
+
+  if (providedCount === 0) {
+    return "empty";
   }
+  if (providedCount === fields.length) {
+    return "complete";
+  }
+  return "partial";
+}
 
-  // Basic material profile heuristics (composed from buildingCategory and constructionMethod)
+/**
+ * @param {string} projectType
+ * @returns {{ constructionComplexity: string, labourIntensity: string }}
+ */
+function deriveComplexityAndLabour(projectType) {
+  const rule = PROJECT_TYPE_RULES[projectType];
+  if (!rule) {
+    return {
+      constructionComplexity: DEFAULT_COMPLEXITY,
+      labourIntensity: DEFAULT_LABOUR_INTENSITY,
+    };
+  }
+  return rule;
+}
+
+/**
+ * @param {string} qualityLevel
+ * @returns {string}
+ */
+function deriveCostLevel(qualityLevel) {
+  return QUALITY_LEVEL_RULES[qualityLevel] || DEFAULT_COST_LEVEL;
+}
+
+/**
+ * @param {ProjectProfileInput} profile
+ * @returns {string[]}
+ */
+function deriveMaterialProfile(profile) {
+  const { projectType, buildingCategory, constructionMethod } = profile;
   const materials = new Set();
 
-  // Building category influence
-  switch (bc) {
-    case "House":
-    case "Apartment":
-      materials.add("Brickwork");
-      materials.add("Concrete");
-      materials.add("Standard finishes");
-      break;
-    case "Office":
-    case "Retail":
-      materials.add("Reinforced concrete");
-      materials.add("Glazing and finishes");
-      break;
-    case "Warehouse":
-      materials.add("Steel structure");
-      materials.add("Concrete slab");
-      break;
-    case "Other":
-      materials.add("Mixed materials");
-      break;
-    default:
-      break;
+  const categoryMaterials = BUILDING_CATEGORY_MATERIALS[buildingCategory];
+  if (categoryMaterials) {
+    categoryMaterials.forEach((material) => materials.add(material));
   }
 
-  // Construction method influence
-  switch (cm) {
-    case "Brick and mortar":
-      materials.add("Brickwork");
-      break;
-    case "Reinforced concrete frame":
-      materials.add("Concrete");
-      materials.add("Reinforcing steel");
-      break;
-    case "Steel structure":
-      materials.add("Structural steel");
-      break;
-    case "Modular":
-      materials.add("Prefabricated modules");
-      break;
-    default:
-      break;
+  const methodMaterials = CONSTRUCTION_METHOD_MATERIALS[constructionMethod];
+  if (methodMaterials) {
+    methodMaterials.forEach((material) => materials.add(material));
   }
 
-  // Infrastructure special-casing
-  if (pt === "Infrastructure") {
+  if (projectType === "Infrastructure") {
     materials.clear();
-    materials.add("Heavy civil concrete");
-    materials.add("Asphalt");
-    materials.add("Structural steel");
+    INFRASTRUCTURE_MATERIALS.forEach((material) => materials.add(material));
   }
 
-  // Renovation hint
-  if (pt === "Renovation") {
-    materials.add("Selective repairs");
-    materials.add("Match existing finishes");
+  if (projectType === "Renovation") {
+    RENOVATION_MATERIALS.forEach((material) => materials.add(material));
   }
 
-  // Compose recommendations with richer context awareness
+  return Array.from(materials);
+}
+
+/**
+ * @param {ProjectProfileInput} profile
+ * @returns {string[]}
+ */
+function deriveRecommendations(profile) {
+  const { projectType, buildingCategory, constructionMethod, qualityLevel } =
+    profile;
   const recommendations = [];
 
-  // Project Type recommendations
-  if (pt === "Residential") {
-    recommendations.push("Standard residential construction assumptions apply");
-    recommendations.push("Conventional labour allocation recommended");
-  }
-  if (pt === "Commercial") {
-    recommendations.push("Allow for higher services and MEP complexity");
-    recommendations.push("Increased coordination requirements expected");
-    recommendations.push("Consider specialist subcontractors for compliance");
-  }
-  if (pt === "Industrial") {
-    recommendations.push("Expect heavy civil works and specialist contractors");
-    recommendations.push("Review structural loading requirements");
-    recommendations.push("Consider heavy-duty finishes and safety specifications");
-  }
-  if (pt === "Infrastructure") {
-    recommendations.push("Expect heavy civil works and specialist contractors");
-    recommendations.push("Allow extended timeframes for utility coordination");
-    recommendations.push("Plan for site access and logistics constraints");
-  }
-  if (pt === "Renovation") {
-    recommendations.push("Factor in existing condition assessment");
-    recommendations.push("Plan for phased construction to maintain occupancy");
-    recommendations.push("Allow for unknowns in existing structures");
-  }
+  const appendRuleSet = (ruleSet, key) => {
+    const items = ruleSet[key];
+    if (items) {
+      recommendations.push(...items);
+    }
+  };
 
-  // Quality Level recommendations
-  if (ql === "Luxury") {
-    recommendations.push("Plan for high-end finishes and durable specifications");
-    recommendations.push("Increased quality control and inspection requirements");
-  }
-  if (ql === "Premium") {
-    recommendations.push("Specify quality-grade materials throughout");
-    recommendations.push("Enhanced finish standards recommended");
-  }
-  if (ql === "Economy") {
-    recommendations.push("Optimize for cost-effective solutions");
-    recommendations.push("Consider value-engineering opportunities");
-  }
+  appendRuleSet(PROJECT_TYPE_RECOMMENDATIONS, projectType);
+  appendRuleSet(QUALITY_LEVEL_RECOMMENDATIONS, qualityLevel);
+  appendRuleSet(BUILDING_CATEGORY_RECOMMENDATIONS, buildingCategory);
+  appendRuleSet(CONSTRUCTION_METHOD_RECOMMENDATIONS, constructionMethod);
 
-  // Building Category recommendations
-  if (bc === "Warehouse") {
-    recommendations.push("Optimize floor loading capacity specifications");
-    recommendations.push("Plan for utility distribution systems");
-  }
-  if (bc === "Office" || bc === "Retail") {
-    recommendations.push("Plan for higher MEP service zones");
-    recommendations.push("Consider future-proofing for tenant fit-out");
-  }
+  return [...new Set(recommendations)];
+}
 
-  // Construction Method recommendations
-  if (cm === "Modular") {
-    recommendations.push("Investigate factory lead times for prefabricated modules");
-    recommendations.push("Plan for site logistics and assembly sequencing");
-  }
-  if (cm === "Steel structure") {
-    recommendations.push("Coordinate structural erection and weather protection");
-    recommendations.push("Plan for specialist crane and bolting teams");
-  }
-  if (cm === "Reinforced concrete frame") {
-    recommendations.push("Allow time for formwork, cure cycles, and striking");
-    recommendations.push("Coordinate concrete pours and curing requirements");
-  }
-
-  // Remove duplicates while preserving order
-  const uniqueRecommendations = [...new Set(recommendations)];
+/**
+ * Build the Construction Intelligence layer (Phase 2.1 output envelope).
+ * Future phases can extend this structure without changing the public API.
+ *
+ * @param {ProjectProfileInput} normalizedProfile
+ * @returns {ConstructionIntelligence}
+ */
+export function buildConstructionIntelligence(normalizedProfile) {
+  const profileCompleteness = deriveProfileCompleteness(normalizedProfile);
+  const { constructionComplexity, labourIntensity } = deriveComplexityAndLabour(
+    normalizedProfile.projectType
+  );
+  const costLevel = deriveCostLevel(normalizedProfile.qualityLevel);
+  const materialProfile = deriveMaterialProfile(normalizedProfile);
+  const recommendations = deriveRecommendations(normalizedProfile);
 
   return {
-    constructionComplexity,
-    costLevel,
-    materialProfile: Array.from(materials),
-    labourIntensity,
-    recommendations: uniqueRecommendations,
+    version: ENGINE_VERSION,
+    profileCompleteness,
+    normalizedProfile,
+    assessment: {
+      constructionComplexity,
+      costLevel,
+      labourIntensity,
+      materialProfile,
+    },
+    recommendations,
+  };
+}
+
+/**
+ * Analyze a project intelligence profile and return construction intelligence.
+ *
+ * @param {ProjectProfileInput} [input]
+ * @returns {ProjectIntelligenceResult}
+ */
+export function analyzeProjectProfile(input = {}) {
+  const normalizedProfile = normalizeProjectProfile(input);
+  const constructionIntelligence =
+    buildConstructionIntelligence(normalizedProfile);
+  const { assessment, recommendations, profileCompleteness } =
+    constructionIntelligence;
+
+  // Top-level fields preserved for existing UI, persistence, and API consumers.
+  return {
+    constructionComplexity: assessment.constructionComplexity,
+    costLevel: assessment.costLevel,
+    materialProfile: assessment.materialProfile,
+    labourIntensity: assessment.labourIntensity,
+    recommendations,
+    engineVersion: ENGINE_VERSION,
+    profileCompleteness,
+    constructionIntelligence,
   };
 }
