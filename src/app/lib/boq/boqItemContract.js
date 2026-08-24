@@ -1,3 +1,5 @@
+import { calculateBoqRate } from "./calculateBoqTotals.js";
+
 /**
  * Canonical BOQ item contract.
  *
@@ -6,6 +8,9 @@
  * @property {number|string} qty Measurement quantity.
  * @property {string} unit Measurement unit.
  * @property {number|string} rate Pricing rate.
+ * @property {number|string} [materialRate] Optional user-provided material component.
+ * @property {number|string} [labourRate] Optional user-provided labour component.
+ * @property {number|string} [otherCost] Optional user-provided other-cost component.
  * @property {number|string} [total] Calculated quantity multiplied by rate.
  */
 
@@ -57,11 +62,38 @@ export function validateBoqItem(item) {
     errors.push("rate must be a finite non-negative number");
   }
 
+  ["materialRate", "labourRate", "otherCost"].forEach((field) => {
+    if (
+      item[field] !== undefined &&
+      item[field] !== "" &&
+      toFiniteNumber(item[field]) === null
+    ) {
+      errors.push(`${field} must be a finite non-negative number when provided`);
+    } else if (
+      item[field] !== undefined &&
+      item[field] !== "" &&
+      toFiniteNumber(item[field]) < 0
+    ) {
+      errors.push(`${field} must be a finite non-negative number when provided`);
+    }
+  });
+
+  const effectiveRate = calculateBoqRate(item);
+  if (effectiveRate === null) {
+    errors.push("rate components must be finite non-negative numbers");
+  } else if (rate !== null && effectiveRate !== rate) {
+    errors.push("rate must equal the supplied rate components");
+  }
+
   if (item.total !== undefined) {
     const total = toFiniteNumber(item.total);
     if (total === null || total < 0) {
       errors.push("total must be a finite non-negative number when provided");
-    } else if (quantity !== null && rate !== null && total !== quantity * rate) {
+    } else if (
+      quantity !== null &&
+      effectiveRate !== null &&
+      total !== quantity * effectiveRate
+    ) {
       errors.push("total must equal qty multiplied by rate");
     }
   }

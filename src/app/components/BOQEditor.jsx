@@ -28,6 +28,9 @@ export default function BOQEditor({ boq, updateItem, addItem, deleteItem, curren
             <th>Item</th>
             <th>Qty</th>
             <th>Unit</th>
+            <th>Material Rate</th>
+            <th>Labour Rate</th>
+            <th>Other Cost</th>
             <th>Rate</th>
             <th>Total</th>
             <th>Action</th>
@@ -41,6 +44,39 @@ export default function BOQEditor({ boq, updateItem, addItem, deleteItem, curren
                 <input
                   value={item.name}
                   onChange={(e) => updateItem(index, "name", e.target.value)}
+                />
+              </td>
+
+              <td>
+                <input
+                  type="number"
+                  min="0"
+                  value={item.materialRate ?? ""}
+                  onChange={(e) =>
+                    updateItem(index, "materialRate", e.target.value)
+                  }
+                />
+              </td>
+
+              <td>
+                <input
+                  type="number"
+                  min="0"
+                  value={item.labourRate ?? ""}
+                  onChange={(e) =>
+                    updateItem(index, "labourRate", e.target.value)
+                  }
+                />
+              </td>
+
+              <td>
+                <input
+                  type="number"
+                  min="0"
+                  value={item.otherCost ?? ""}
+                  onChange={(e) =>
+                    updateItem(index, "otherCost", e.target.value)
+                  }
                 />
               </td>
 
