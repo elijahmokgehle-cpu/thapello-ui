@@ -22,8 +22,13 @@ import ExportControls from "./components/ExportControls";
 import SavedProjectsList from "./components/SavedProjectsList";
 import ProjectIntelligenceProfile from "./components/ProjectIntelligenceProfile";
 import IntelligencePreviewPanel from "./components/IntelligencePreviewPanel";
+import PricingRequestForm from "./components/PricingRequestForm";
 import { analyzeProjectProfile } from "./lib/intelligence/rulesEngine";
 import { calculateBoqTotals } from "./lib/boq/calculateBoqTotals";
+import {
+  buildPricingRequest,
+  pricingRequestToBoqItem,
+} from "./lib/boq/buildPricingRequest";
 
 export default function Page() {
   const router = useRouter();
@@ -48,6 +53,10 @@ export default function Page() {
   const [qualityLevel, setQualityLevel] = useState("");
 
   const [projects, setProjects] = useState([]);
+
+  const [requestDescription, setRequestDescription] = useState("");
+  const [requestQuantity, setRequestQuantity] = useState("");
+  const [requestUnit, setRequestUnit] = useState("");
 
   const units = [
     "m²",
@@ -133,6 +142,21 @@ export default function Page() {
         total: 0,
       },
     ]);
+  };
+
+  const addPricingRequest = () => {
+    const request = buildPricingRequest({
+      description: requestDescription,
+      quantity: requestQuantity,
+      unit: requestUnit,
+      projectContext: { projectName, area, location },
+    });
+    const item = pricingRequestToBoqItem(request);
+
+    setBoq(calculateBoqTotals([...boq, item]).items);
+    setRequestDescription("");
+    setRequestQuantity("");
+    setRequestUnit("");
   };
 
   const deleteItem = (index) => {
@@ -348,6 +372,16 @@ export default function Page() {
         isSaving={isSaving}
         loadProjects={loadProjects}
         resetBOQ={resetBOQ}
+      />
+
+      <PricingRequestForm
+        description={requestDescription}
+        quantity={requestQuantity}
+        unit={requestUnit}
+        setDescription={setRequestDescription}
+        setQuantity={setRequestQuantity}
+        setUnit={setRequestUnit}
+        addPricingRequest={addPricingRequest}
       />
 
       <ProjectIntelligenceProfile

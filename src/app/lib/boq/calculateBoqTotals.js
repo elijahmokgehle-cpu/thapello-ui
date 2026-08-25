@@ -6,6 +6,10 @@ function hasRateBreakdown(item) {
   );
 }
 
+function hasRate(item) {
+  return item.rate !== undefined && item.rate !== "";
+}
+
 /**
  * Resolve a manual item's effective rate.
  *
@@ -18,6 +22,10 @@ function hasRateBreakdown(item) {
  */
 export function calculateBoqRate(item = {}) {
   if (!hasRateBreakdown(item)) {
+    if (!hasRate(item)) {
+      return null;
+    }
+
     const rate = Number(item.rate ?? 0);
     return Number.isFinite(rate) && rate >= 0 ? rate : null;
   }

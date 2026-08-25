@@ -3,6 +3,10 @@ import test from "node:test";
 
 import { POST } from "../../api/boq/route.js";
 import { validateBoqItem } from "./boqItemContract.js";
+import {
+  buildPricingRequest,
+  pricingRequestToBoqItem,
+} from "./buildPricingRequest.js";
 import { calculateBoqTotals } from "./calculateBoqTotals.js";
 
 const legacyItem = {
@@ -170,4 +174,106 @@ test("keeps the BOQ API response compatible", async () => {
   assert.ok(data.boqDocument);
   assert.ok(data.generationContext);
   assert.deepEqual(data.boqDocument.sections, []);
+});
+
+test("builds a complete pricing request and unpriced BOQ item", () => {
+  const request = buildPricingRequest({
+    description: "Ceramic floor tiles",
+    quantity: "100",
+    unit: "m²",
+  });
+  const item = pricingRequestToBoqItem(request);
+
+  assert.deepEqual(request, {
+    description: "Ceramic floor tiles",
+    quantity: "100",
+    unit: "m²",
+  });
+  assert.deepEqual(item, {
+    name: "Ceramic floor tiles",
+    qty: "100",
+    unit: "m²",
+  });
+  assert.equal("rate" in item, false);
+});
+
+test("supports requests with missing quantity or unit", () => {
+  assert.deepEqual(
+    pricingRequestToBoqItem(
+      buildPricingRequest({ description: "Plastering" })
+    ),
+    { name: "Plastering" }
+  );
+  assert.deepEqual(
+    pricingRequestToBoqItem(
+      buildPricingRequest({ description: "1000 bricks", quantity: 1000 })
+    ),
+    { name: "1000 bricks", qty: 1000 }
+  );
+});
+
+test("preserves explicitly supplied pricing inputs without inventing rates", () => {
+  const request = buildPricingRequest({
+    description: "Ceramic floor tiles",
+    quantity: "100",
+    unit: "m²",
+    pricingInputs: {
+      materialRate: "250",
+      labourRate: "100",
+      otherCost: "20",
+      marginPercent: "10",
+    },
+  });
+  const item = pricingRequestToBoqItem(request);
+  const calculated = calculateBoqTotals([item]).items[0];
+
+  assert.deepEqual(item, {
+    name: "Ceramic floor tiles",
+    qty: "100",
+    unit: "m²",
+    materialRate: "250",
+    labourRate: "100",
+    otherCost: "20",
+    marginPercent: "10",
+  });
+  assert.equal(calculated.baseRate, 370);
+  assert.ok(Math.abs(calculated.rate - 411.1111111111111) < 1e-10);
+  assert.ok(Math.abs(calculated.total - 41111.11111111111) < 1e-8);
+});
+
+test("builds deterministic JSON-serializable requests without mutation", () => {
+  const input = {
+    description: "  Concrete  ",
+    quantity: "10",
+    unit: "m³",
+    projectContext: { projectName: "Office" },
+    pricingInputs: { materialRate: "100" },
+  };
+  const first = buildPricingRequest(input);
+  const second = buildPricingRequest(input);
+
+  assert.deepEqual(first, second);
+  assert.equal(JSON.stringify(first), JSON.stringify(second));
+  assert.equal(input.description, "  Concrete  ");
+  assert.deepEqual(input.projectContext, { projectName: "Office" });
+  assert.deepEqual(input.pricingInputs, { materialRate: "100" });
+});
+
+test("does not fabricate pricing for a request without pricing inputs", () => {
+  const item = pricingRequestToBoqItem(
+    buildPricingRequest({
+      description: "Concrete",
+      quantity: 10,
+      unit: "m³",
+    })
+  );
+  const calculated = calculateBoqTotals([item]).items[0];
+
+  assert.equal("rate" in item, false);
+  assert.equal("materialRate" in item, false);
+  assert.equal("labourRate" in item, false);
+  assert.equal("otherCost" in item, false);
+  assert.equal("marginPercent" in item, false);
+  assert.equal(calculated.rate, undefined);
+  assert.equal(calculated.total, 0);
 });
