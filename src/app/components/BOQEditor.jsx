@@ -54,16 +54,17 @@ export default function BOQEditor({ boq, updateItem, addItem, deleteItem, curren
                 <input
                   type="number"
                   min="0"
-                  value={item.qty}
+                  value={item.qty ?? ""}
                   onChange={(e) => updateItem(index, "qty", e.target.value)}
                 />
               </td>
 
               <td>
                 <select
-                  value={item.unit}
+                  value={item.unit ?? ""}
                   onChange={(e) => updateItem(index, "unit", e.target.value)}
                 >
+                  <option value="">Select unit</option>
                   {units.map((unit) => (
                     <option key={unit} value={unit}>
                       {unit}
@@ -106,7 +107,9 @@ export default function BOQEditor({ boq, updateItem, addItem, deleteItem, curren
               </td>
 
               <td>
-                {Number(item.baseRate ?? item.rate ?? 0).toFixed(2)}
+                {item.baseRate !== undefined
+                  ? Number(item.baseRate).toFixed(2)
+                  : "Pricing Required"}
               </td>
 
               <td>
@@ -121,16 +124,22 @@ export default function BOQEditor({ boq, updateItem, addItem, deleteItem, curren
               </td>
 
               <td>
-                {Number(item.marginAmount ?? 0).toFixed(2)}
+                {item.marginAmount !== undefined
+                  ? Number(item.marginAmount).toFixed(2)
+                  : "-"}
               </td>
 
               <td>
-                <input
-                  type="number"
-                  min="0"
-                  value={item.rate ?? ""}
-                  onChange={(e) => updateItem(index, "rate", e.target.value)}
-                />
+                {item.rate !== undefined ? (
+                  <input
+                    type="number"
+                    min="0"
+                    value={item.rate}
+                    onChange={(e) => updateItem(index, "rate", e.target.value)}
+                  />
+                ) : (
+                  "Pricing Required"
+                )}
               </td>
 
               <td>
