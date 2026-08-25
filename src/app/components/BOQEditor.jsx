@@ -1,6 +1,9 @@
 "use client";
 
+import { useState } from "react";
+
 export default function BOQEditor({ boq, updateItem, addItem, deleteItem, currency }) {
+  const [activePricingIndex, setActivePricingIndex] = useState(null);
   const units = [
     "m²",
     "m³",
@@ -42,8 +45,24 @@ export default function BOQEditor({ boq, updateItem, addItem, deleteItem, curren
 
         <tbody>
           {boq.map((item, index) => (
-            <tr key={index}>
+            <tr
+              key={index}
+              style={
+                activePricingIndex === index
+                  ? { backgroundColor: "#fff8e1" }
+                  : undefined
+              }
+            >
               <td>
+                {item.pricingRequest && (
+                  <div style={{ marginBottom: "8px" }}>
+                    <strong>Pricing Request</strong>
+                    <div>{item.pricingRequest.description || item.name}</div>
+                    <div>
+                      {item.pricingRequest.quantity ?? item.qty ?? "-"} {item.pricingRequest.unit || item.unit || ""}
+                    </div>
+                  </div>
+                )}
                 <input
                   value={item.name}
                   onChange={(e) => updateItem(index, "name", e.target.value)}
@@ -107,9 +126,17 @@ export default function BOQEditor({ boq, updateItem, addItem, deleteItem, curren
               </td>
 
               <td>
-                {item.baseRate !== undefined
-                  ? Number(item.baseRate).toFixed(2)
-                  : "Pricing Required"}
+                {item.baseRate !== undefined ? (
+                  Number(item.baseRate).toFixed(2)
+                ) : item.pricingRequest ? (
+                  <button onClick={() => setActivePricingIndex(index)}>
+                    {activePricingIndex === index
+                      ? "Pricing In Progress"
+                      : "Complete Pricing"}
+                  </button>
+                ) : (
+                  "Pricing Required"
+                )}
               </td>
 
               <td>

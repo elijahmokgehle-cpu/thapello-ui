@@ -55,6 +55,7 @@ export function buildPricingRequest(input = {}) {
 export function pricingRequestToBoqItem(request = {}) {
   const item = {
     name: request.description ?? "",
+    pricingRequest: { ...request },
   };
 
   if (request.quantity !== undefined && request.quantity !== "") {

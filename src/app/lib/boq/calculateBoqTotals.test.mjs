@@ -191,10 +191,48 @@ test("builds a complete pricing request and unpriced BOQ item", () => {
   });
   assert.deepEqual(item, {
     name: "Ceramic floor tiles",
+    pricingRequest: {
+      description: "Ceramic floor tiles",
+      quantity: "100",
+      unit: "m²",
+    },
     qty: "100",
     unit: "m²",
   });
   assert.equal("rate" in item, false);
+});
+
+test("identifies and preserves request context through pricing completion", () => {
+  const item = pricingRequestToBoqItem(
+    buildPricingRequest({
+      description: "Ceramic floor tiles",
+      quantity: "100",
+      unit: "m²",
+      projectContext: { projectName: "Office" },
+    })
+  );
+
+  assert.deepEqual(item.pricingRequest, {
+    description: "Ceramic floor tiles",
+    quantity: "100",
+    unit: "m²",
+    projectContext: { projectName: "Office" },
+  });
+  assert.equal(calculateBoqTotals([item]).items[0].rate, undefined);
+
+  const completed = calculateBoqTotals([
+    {
+      ...item,
+      materialRate: "250",
+      labourRate: "100",
+      otherCost: "20",
+      marginPercent: "10",
+    },
+  ]).items[0];
+
+  assert.deepEqual(completed.pricingRequest, item.pricingRequest);
+  assert.ok(Math.abs(completed.rate - 411.1111111111111) < 1e-10);
+  assert.ok(Math.abs(completed.total - 41111.11111111111) < 1e-8);
 });
 
 test("supports requests with missing quantity or unit", () => {
@@ -202,13 +240,20 @@ test("supports requests with missing quantity or unit", () => {
     pricingRequestToBoqItem(
       buildPricingRequest({ description: "Plastering" })
     ),
-    { name: "Plastering" }
+    {
+      name: "Plastering",
+      pricingRequest: { description: "Plastering" },
+    }
   );
   assert.deepEqual(
     pricingRequestToBoqItem(
       buildPricingRequest({ description: "1000 bricks", quantity: 1000 })
     ),
-    { name: "1000 bricks", qty: 1000 }
+    {
+      name: "1000 bricks",
+      pricingRequest: { description: "1000 bricks", quantity: 1000 },
+      qty: 1000,
+    }
   );
 });
 
@@ -229,6 +274,17 @@ test("preserves explicitly supplied pricing inputs without inventing rates", () 
 
   assert.deepEqual(item, {
     name: "Ceramic floor tiles",
+    pricingRequest: {
+      description: "Ceramic floor tiles",
+      quantity: "100",
+      unit: "m²",
+      pricingInputs: {
+        materialRate: "250",
+        labourRate: "100",
+        otherCost: "20",
+        marginPercent: "10",
+      },
+    },
     qty: "100",
     unit: "m²",
     materialRate: "250",
@@ -274,6 +330,90 @@ test("does not fabricate pricing for a request without pricing inputs", () => {
   assert.equal("labourRate" in item, false);
   assert.equal("otherCost" in item, false);
   assert.equal("marginPercent" in item, false);
+  assert.deepEqual(item.pricingRequest, {
+    description: "Concrete",
+    quantity: 10,
+    unit: "m³",
+  });
   assert.equal(calculated.rate, undefined);
   assert.equal(calculated.total, 0);
+});
+
+test("preserves editable BOQ state through save/load serialization", () => {
+  const savedBoq = calculateBoqTotals([
+    {
+      name: "Concrete",
+      qty: "10",
+      unit: "m3",
+      materialRate: "250",
+      labourRate: "100",
+      otherCost: "20",
+      marginPercent: "10",
+    },
+    {
+      name: "Bricks",
+      qty: 500,
+      unit: "pcs",
+      rate: 2,
+      total: 1000,
+    },
+    {
+      name: "Ceramic floor tiles",
+      qty: 100,
+      unit: "m2",
+      pricingRequest: {
+        description: "Ceramic floor tiles",
+        quantity: 100,
+        unit: "m2",
+      },
+    },
+  ]);
+  const persisted = JSON.parse(JSON.stringify({
+    boq: savedBoq.items,
+    grandTotal: 999999,
+  }));
+  const resumed = calculateBoqTotals(persisted.boq);
+
+  assert.equal(resumed.items[0].baseRate, 370);
+  assert.ok(Math.abs(resumed.items[0].rate - 411.1111111111111) < 1e-10);
+  assert.ok(Math.abs(resumed.items[0].total - 4111.111111111111) < 1e-10);
+  assert.equal(resumed.items[1].rate, 2);
+  assert.equal(resumed.items[1].total, 1000);
+  assert.equal(resumed.items[2].rate, undefined);
+  assert.deepEqual(resumed.items[2].pricingRequest, {
+    description: "Ceramic floor tiles",
+    quantity: 100,
+    unit: "m2",
+  });
+  assert.equal(resumed.items[2].total, 0);
+  assert.ok(Math.abs(resumed.grandTotal - 5111.111111111111) < 1e-10);
+});
+
+test("recalculates edited and cleared pricing after resume", () => {
+  const saved = calculateBoqTotals([
+    {
+      name: "Concrete",
+      qty: 10,
+      unit: "m3",
+      materialRate: 250,
+      labourRate: 100,
+      otherCost: 20,
+      marginPercent: 10,
+    },
+  ]).items[0];
+  const edited = calculateBoqTotals([
+    {
+      ...saved,
+      qty: "20",
+      materialRate: "",
+      labourRate: "",
+      otherCost: "",
+      marginPercent: "",
+    },
+  ]).items[0];
+
+  assert.equal(edited.baseRate, 0);
+  assert.equal(edited.marginAmount, 0);
+  assert.equal(edited.rate, 0);
+  assert.equal(edited.total, 0);
 });
