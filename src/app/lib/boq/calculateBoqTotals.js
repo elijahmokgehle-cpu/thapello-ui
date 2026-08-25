@@ -2,7 +2,7 @@ const RATE_COMPONENT_FIELDS = ["materialRate", "labourRate", "otherCost"];
 
 function hasRateBreakdown(item) {
   return RATE_COMPONENT_FIELDS.some(
-    (field) => item[field] !== undefined && item[field] !== ""
+    (field) => item[field] !== undefined
   );
 }
 
@@ -35,6 +35,42 @@ export function calculateBoqRate(item = {}) {
     : null;
 }
 
+function calculateMarginPercent(item) {
+  if (item.marginPercent === undefined || item.marginPercent === "") {
+    return 0;
+  }
+
+  const marginPercent = Number(item.marginPercent);
+  return Number.isFinite(marginPercent) &&
+    marginPercent >= 0 &&
+    marginPercent < 100
+    ? marginPercent
+    : null;
+}
+
+/**
+ * Calculate an item's base rate, proposed margin, and final effective rate.
+ *
+ * @param {Object} item
+ * @returns {{ baseRate: number|null, marginAmount: number|null, rate: number|null }}
+ */
+export function calculateBoqPricing(item = {}) {
+  const baseRate = calculateBoqRate(item);
+  const marginPercent = calculateMarginPercent(item);
+
+  if (baseRate === null || marginPercent === null) {
+    return { baseRate, marginAmount: null, rate: null };
+  }
+
+  const marginAmount =
+    (baseRate * marginPercent) / (100 - marginPercent);
+  return {
+    baseRate,
+    marginAmount,
+    rate: baseRate + marginAmount,
+  };
+}
+
 /**
  * Calculate line totals and the grand total for BOQ items.
  *
@@ -48,7 +84,7 @@ export function calculateBoqTotals(items = []) {
   const sourceItems = Array.isArray(items) ? items : [];
   const calculatedItems = sourceItems.map((item) => {
     const quantity = Number(item.qty ?? 0);
-    const rate = calculateBoqRate(item);
+    const { baseRate, marginAmount, rate } = calculateBoqPricing(item);
     const total =
       Number.isFinite(quantity) &&
       quantity >= 0 &&
@@ -56,7 +92,18 @@ export function calculateBoqTotals(items = []) {
       ? quantity * rate
       : 0;
 
-    return { ...item, ...(rate !== null ? { rate } : {}), total };
+    const sourceItem = { ...item };
+    delete sourceItem.baseRate;
+    delete sourceItem.marginAmount;
+    delete sourceItem.rate;
+
+    return {
+      ...sourceItem,
+      ...(baseRate !== null ? { baseRate } : {}),
+      ...(marginAmount !== null ? { marginAmount } : {}),
+      ...(rate !== null ? { rate } : {}),
+      total,
+    };
   });
 
   const grandTotal = calculatedItems.reduce(

@@ -31,7 +31,10 @@ export default function BOQEditor({ boq, updateItem, addItem, deleteItem, curren
             <th>Material Rate</th>
             <th>Labour Rate</th>
             <th>Other Cost</th>
-            <th>Rate</th>
+            <th>Base Rate</th>
+            <th>Proposed Margin %</th>
+            <th>Margin Amount</th>
+            <th>Selling Rate</th>
             <th>Total</th>
             <th>Action</th>
           </tr>
@@ -45,6 +48,28 @@ export default function BOQEditor({ boq, updateItem, addItem, deleteItem, curren
                   value={item.name}
                   onChange={(e) => updateItem(index, "name", e.target.value)}
                 />
+              </td>
+
+              <td>
+                <input
+                  type="number"
+                  min="0"
+                  value={item.qty}
+                  onChange={(e) => updateItem(index, "qty", e.target.value)}
+                />
+              </td>
+
+              <td>
+                <select
+                  value={item.unit}
+                  onChange={(e) => updateItem(index, "unit", e.target.value)}
+                >
+                  {units.map((unit) => (
+                    <option key={unit} value={unit}>
+                      {unit}
+                    </option>
+                  ))}
+                </select>
               </td>
 
               <td>
@@ -81,30 +106,29 @@ export default function BOQEditor({ boq, updateItem, addItem, deleteItem, curren
               </td>
 
               <td>
+                {Number(item.baseRate ?? item.rate ?? 0).toFixed(2)}
+              </td>
+
+              <td>
                 <input
                   type="number"
-                  value={item.qty}
-                  onChange={(e) => updateItem(index, "qty", e.target.value)}
+                  min="0"
+                  value={item.marginPercent ?? ""}
+                  onChange={(e) =>
+                    updateItem(index, "marginPercent", e.target.value)
+                  }
                 />
               </td>
 
               <td>
-                <select
-                  value={item.unit}
-                  onChange={(e) => updateItem(index, "unit", e.target.value)}
-                >
-                  {units.map((unit) => (
-                    <option key={unit} value={unit}>
-                      {unit}
-                    </option>
-                  ))}
-                </select>
+                {Number(item.marginAmount ?? 0).toFixed(2)}
               </td>
 
               <td>
                 <input
                   type="number"
-                  value={item.rate}
+                  min="0"
+                  value={item.rate ?? ""}
                   onChange={(e) => updateItem(index, "rate", e.target.value)}
                 />
               </td>

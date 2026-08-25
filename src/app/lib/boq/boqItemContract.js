@@ -1,4 +1,4 @@
-import { calculateBoqRate } from "./calculateBoqTotals.js";
+import { calculateBoqPricing } from "./calculateBoqTotals.js";
 
 /**
  * Canonical BOQ item contract.
@@ -11,6 +11,9 @@ import { calculateBoqRate } from "./calculateBoqTotals.js";
  * @property {number|string} [materialRate] Optional user-provided material component.
  * @property {number|string} [labourRate] Optional user-provided labour component.
  * @property {number|string} [otherCost] Optional user-provided other-cost component.
+ * @property {number|string} [marginPercent] Optional proposed percentage margin.
+ * @property {number|string} [baseRate] Calculated rate before margin.
+ * @property {number|string} [marginAmount] Calculated margin amount.
  * @property {number|string} [total] Calculated quantity multiplied by rate.
  */
 
@@ -78,11 +81,23 @@ export function validateBoqItem(item) {
     }
   });
 
-  const effectiveRate = calculateBoqRate(item);
-  if (effectiveRate === null) {
+  const marginProvided =
+    item.marginPercent !== undefined && item.marginPercent !== "";
+  const marginPercent = toFiniteNumber(item.marginPercent);
+  if (
+    marginProvided &&
+    (marginPercent === null || marginPercent < 0 || marginPercent >= 100)
+  ) {
+    errors.push(
+      "marginPercent must be finite, non-negative, and less than 100 when provided"
+    );
+  }
+
+  const pricing = calculateBoqPricing(item);
+  if (pricing.baseRate === null) {
     errors.push("rate components must be finite non-negative numbers");
-  } else if (rate !== null && effectiveRate !== rate) {
-    errors.push("rate must equal the supplied rate components");
+  } else if (pricing.rate !== null && rate !== null && pricing.rate !== rate) {
+    errors.push("rate must equal the calculated final rate");
   }
 
   if (item.total !== undefined) {
@@ -91,8 +106,8 @@ export function validateBoqItem(item) {
       errors.push("total must be a finite non-negative number when provided");
     } else if (
       quantity !== null &&
-      effectiveRate !== null &&
-      total !== quantity * effectiveRate
+      pricing.rate !== null &&
+      total !== quantity * pricing.rate
     ) {
       errors.push("total must equal qty multiplied by rate");
     }
