@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import { getPricingRequestStatus, summarizePricingRequests } from "../lib/boq/buildPricingRequest";
 
 export default function BOQEditor({ boq, updateItem, addItem, deleteItem, currency }) {
   const [activePricingIndex, setActivePricingIndex] = useState(null);
+  const requestSummary = summarizePricingRequests(boq);
   const units = [
     "m²",
     "m³",
@@ -18,6 +20,19 @@ export default function BOQEditor({ boq, updateItem, addItem, deleteItem, curren
 
   return (
     <>
+      {requestSummary.requested > 0 && (
+        <div className="boq-request-summary" aria-live="polite">
+          <strong>Pricing Requests</strong>
+          <span>{requestSummary.completed} of {requestSummary.requested} priced</span>
+          {requestSummary.requiringPricing > 0 ? (
+            <span className="boq-request-summary__pending">
+              {requestSummary.requiringPricing} requiring pricing
+            </span>
+          ) : (
+            <span className="boq-request-summary__complete">All requests priced</span>
+          )}
+        </div>
+      )}
       <table
         border="1"
         cellPadding="10"
@@ -57,6 +72,13 @@ export default function BOQEditor({ boq, updateItem, addItem, deleteItem, curren
                 {item.pricingRequest && (
                   <div style={{ marginBottom: "8px" }}>
                     <strong>Pricing Request</strong>
+                    <span
+                      className={`pricing-status pricing-status--${getPricingRequestStatus(item)
+                        .toLowerCase()
+                        .replaceAll(" ", "-")}`}
+                    >
+                      {getPricingRequestStatus(item)}
+                    </span>
                     <div>{item.pricingRequest.description || item.name}</div>
                     <div>
                       {item.pricingRequest.quantity ?? item.qty ?? "-"} {item.pricingRequest.unit || item.unit || ""}

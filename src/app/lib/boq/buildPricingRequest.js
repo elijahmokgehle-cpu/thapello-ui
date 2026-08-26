@@ -69,3 +69,38 @@ export function pricingRequestToBoqItem(request = {}) {
   Object.assign(item, copyDefinedValues(request.pricingInputs));
   return item;
 }
+
+/**
+ * Derive the request lifecycle from the canonical BOQ item state.
+ *
+ * @param {Object} item
+ * @returns {"Requested"|"Pricing Required"|"Priced"|null}
+ */
+export function getPricingRequestStatus(item = {}) {
+  if (!item.pricingRequest) {
+    return null;
+  }
+
+  return item.rate === undefined ? "Pricing Required" : "Priced";
+}
+
+/**
+ * Summarize request completion without creating redundant project state.
+ *
+ * @param {Array} items
+ * @returns {{ requested: number, completed: number, requiringPricing: number }}
+ */
+export function summarizePricingRequests(items = []) {
+  const requests = Array.isArray(items)
+    ? items.filter((item) => item && item.pricingRequest)
+    : [];
+  const completed = requests.filter(
+    (item) => getPricingRequestStatus(item) === "Priced"
+  ).length;
+
+  return {
+    requested: requests.length,
+    completed,
+    requiringPricing: requests.length - completed,
+  };
+}

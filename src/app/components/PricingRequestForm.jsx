@@ -10,33 +10,52 @@ export default function PricingRequestForm({
   addPricingRequest,
 }) {
   return (
-    <section style={{ marginTop: "20px", marginBottom: "20px" }}>
-      <h2>What would you like to price?</h2>
-      <div style={{ display: "grid", gap: "10px" }}>
+    <section className="rate-entry" aria-labelledby="rate-entry-title">
+      <div className="rate-entry__eyebrow">Rate Intelligence</div>
+      <h2 id="rate-entry-title">What do you want to price?</h2>
+      <p className="rate-entry__hint">
+        Describe a construction item or pricing request to add it to your BOQ.
+      </p>
+      <form
+        className="rate-entry__form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          addPricingRequest();
+        }}
+      >
         <input
-          placeholder="Description"
+          className="rate-entry__description"
+          aria-label="Construction item or pricing request"
+          placeholder="Type a construction item or pricing request..."
           value={description}
           onChange={(e) => setDescription(e.target.value)}
         />
-        <input
-          type="number"
-          min="0"
-          placeholder="Quantity"
-          value={quantity}
-          onChange={(e) => setQuantity(e.target.value)}
-        />
-        <select value={unit} onChange={(e) => setUnit(e.target.value)}>
-          <option value="">Select unit</option>
-          <option value="m²">m²</option>
-          <option value="m³">m³</option>
-          <option value="m">m</option>
-          <option value="kg">kg</option>
-          <option value="tons">tons</option>
-          <option value="pcs">pcs</option>
-          <option value="item">item</option>
-        </select>
-        <button onClick={addPricingRequest}>Add Pricing Request</button>
-      </div>
+        <div className="rate-entry__details">
+          <input
+            type="number"
+            min="0"
+            aria-label="Quantity"
+            placeholder="Quantity"
+            value={quantity}
+            onChange={(e) => setQuantity(e.target.value)}
+          />
+          <select
+            aria-label="Unit"
+            value={unit}
+            onChange={(e) => setUnit(e.target.value)}
+          >
+            <option value="">Select unit</option>
+            <option value="m²">m²</option>
+            <option value="m³">m³</option>
+            <option value="m">m</option>
+            <option value="kg">kg</option>
+            <option value="tons">tons</option>
+            <option value="pcs">pcs</option>
+            <option value="item">item</option>
+          </select>
+          <button type="submit">Search / Analyse</button>
+        </div>
+      </form>
     </section>
   );
 }

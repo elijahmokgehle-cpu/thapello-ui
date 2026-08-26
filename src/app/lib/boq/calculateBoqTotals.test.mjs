@@ -5,7 +5,9 @@ import { POST } from "../../api/boq/route.js";
 import { validateBoqItem } from "./boqItemContract.js";
 import {
   buildPricingRequest,
+  getPricingRequestStatus,
   pricingRequestToBoqItem,
+  summarizePricingRequests,
 } from "./buildPricingRequest.js";
 import { calculateBoqTotals } from "./calculateBoqTotals.js";
 
@@ -235,6 +237,56 @@ test("identifies and preserves request context through pricing completion", () =
   assert.ok(Math.abs(completed.total - 41111.11111111111) < 1e-8);
 });
 
+test("derives request status and summary for multiple requests", () => {
+  const requests = [
+    pricingRequestToBoqItem(
+      buildPricingRequest({
+        description: "Supply and install ceramic floor tiles",
+        quantity: 100,
+        unit: "m²",
+      })
+    ),
+    pricingRequestToBoqItem(
+      buildPricingRequest({
+        description: "Supply and install suspended gypsum ceiling",
+        quantity: 80,
+        unit: "m²",
+      })
+    ),
+    pricingRequestToBoqItem(
+      buildPricingRequest({
+        description: "Supply and install internal timber doors",
+        quantity: 12,
+        unit: "item",
+      })
+    ),
+  ];
+  const priced = calculateBoqTotals([
+    requests[0],
+    {
+      ...requests[1],
+      materialRate: 250,
+      labourRate: 100,
+      otherCost: 20,
+      marginPercent: 10,
+    },
+    requests[2],
+  ]).items;
+
+  assert.deepEqual(
+    priced.map((item) => getPricingRequestStatus(item)),
+    ["Pricing Required", "Priced", "Pricing Required"]
+  );
+  assert.deepEqual(summarizePricingRequests(priced), {
+    requested: 3,
+    completed: 1,
+    requiringPricing: 2,
+  });
+  assert.equal(priced[0].rate, undefined);
+  assert.equal(priced[2].rate, undefined);
+  assert.equal(priced[1].total, 32888.88888888889);
+});
+
 test("supports requests with missing quantity or unit", () => {
   assert.deepEqual(
     pricingRequestToBoqItem(
@@ -387,6 +439,66 @@ test("preserves editable BOQ state through save/load serialization", () => {
   });
   assert.equal(resumed.items[2].total, 0);
   assert.ok(Math.abs(resumed.grandTotal - 5111.111111111111) < 1e-10);
+});
+
+test("preserves multiple request statuses and context through save/load", () => {
+  const items = [
+    pricingRequestToBoqItem(
+      buildPricingRequest({
+        description: "Ceramic floor tiles",
+        quantity: 100,
+        unit: "m²",
+      })
+    ),
+    pricingRequestToBoqItem(
+      buildPricingRequest({
+        description: "Suspended gypsum ceiling",
+        quantity: 80,
+        unit: "m²",
+      })
+    ),
+    pricingRequestToBoqItem(
+      buildPricingRequest({
+        description: "Internal timber doors",
+        quantity: 12,
+        unit: "item",
+      })
+    ),
+  ];
+  const saved = calculateBoqTotals([
+    {
+      ...items[0],
+      materialRate: 250,
+      labourRate: 100,
+      otherCost: 20,
+      marginPercent: 10,
+    },
+    items[1],
+    {
+      ...items[2],
+      materialRate: 500,
+      labourRate: 100,
+      otherCost: 0,
+      marginPercent: 0,
+    },
+  ]).items;
+  const resumed = calculateBoqTotals(
+    JSON.parse(JSON.stringify(saved))
+  ).items;
+
+  assert.deepEqual(
+    resumed.map((item) => getPricingRequestStatus(item)),
+    ["Priced", "Pricing Required", "Priced"]
+  );
+  assert.deepEqual(
+    resumed.map((item) => item.pricingRequest.description),
+    ["Ceramic floor tiles", "Suspended gypsum ceiling", "Internal timber doors"]
+  );
+  assert.deepEqual(summarizePricingRequests(resumed), {
+    requested: 3,
+    completed: 2,
+    requiringPricing: 1,
+  });
 });
 
 test("recalculates edited and cleared pricing after resume", () => {

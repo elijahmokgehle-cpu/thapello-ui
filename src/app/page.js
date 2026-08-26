@@ -57,6 +57,7 @@ export default function Page() {
   const [requestDescription, setRequestDescription] = useState("");
   const [requestQuantity, setRequestQuantity] = useState("");
   const [requestUnit, setRequestUnit] = useState("");
+  const [requestFeedback, setRequestFeedback] = useState("");
 
   const units = [
     "m²",
@@ -154,6 +155,9 @@ export default function Page() {
     const item = pricingRequestToBoqItem(request);
 
     setBoq(calculateBoqTotals([...boq, item]).items);
+    setRequestFeedback(
+      `Added "${request.description}" to the BOQ. Pricing is still required.`
+    );
     setRequestDescription("");
     setRequestQuantity("");
     setRequestUnit("");
@@ -331,8 +335,10 @@ export default function Page() {
       console.log("Loaded intelligenceAnalysis snapshot:", savedAnalysis);
     }
 
-    setBoq(project.boq || []);
-    setGrandTotal(project.grandTotal || 0);
+    const loadedBoq = Array.isArray(project.boq) ? project.boq : [];
+    const recalculatedBoq = calculateBoqTotals(loadedBoq);
+    setBoq(recalculatedBoq.items);
+    setGrandTotal(recalculatedBoq.grandTotal);
   };
 
   if (!authChecked) {
@@ -345,6 +351,7 @@ export default function Page() {
 
   return (
     <div
+      className="app-shell"
       style={{
         maxWidth: "1200px",
         margin: "0 auto",
@@ -354,6 +361,22 @@ export default function Page() {
       <h1>Thapello AI</h1>
 
       <p>Quantity Surveying BOQ Generator</p>
+
+      <PricingRequestForm
+        description={requestDescription}
+        quantity={requestQuantity}
+        unit={requestUnit}
+        setDescription={setRequestDescription}
+        setQuantity={setRequestQuantity}
+        setUnit={setRequestUnit}
+        addPricingRequest={addPricingRequest}
+      />
+
+      {requestFeedback && (
+        <p className="request-feedback" role="status">
+          {requestFeedback}
+        </p>
+      )}
 
       <hr />
 
@@ -372,16 +395,6 @@ export default function Page() {
         isSaving={isSaving}
         loadProjects={loadProjects}
         resetBOQ={resetBOQ}
-      />
-
-      <PricingRequestForm
-        description={requestDescription}
-        quantity={requestQuantity}
-        unit={requestUnit}
-        setDescription={setRequestDescription}
-        setQuantity={setRequestQuantity}
-        setUnit={setRequestUnit}
-        addPricingRequest={addPricingRequest}
       />
 
       <ProjectIntelligenceProfile
