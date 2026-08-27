@@ -11,10 +11,10 @@ export default function PricingRequestForm({
 }) {
   return (
     <section className="rate-entry" aria-labelledby="rate-entry-title">
-      <div className="rate-entry__eyebrow">Rate Intelligence</div>
+      <div className="rate-entry__eyebrow"><span className="pulse-dot" /> Primary workflow</div>
       <h2 id="rate-entry-title">What do you want to price?</h2>
       <p className="rate-entry__hint">
-        Describe a construction item or pricing request to add it to your BOQ.
+        Describe a construction item to begin a controlled pricing review.
       </p>
       <form
         className="rate-entry__form"
@@ -53,7 +53,7 @@ export default function PricingRequestForm({
             <option value="pcs">pcs</option>
             <option value="item">item</option>
           </select>
-          <button type="submit">Search / Analyse</button>
+          <button type="submit">Start pricing review <span aria-hidden="true">→</span></button>
         </div>
       </form>
     </section>

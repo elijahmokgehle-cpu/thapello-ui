@@ -24,6 +24,7 @@ import ProjectIntelligenceProfile from "./components/ProjectIntelligenceProfile"
 import IntelligencePreviewPanel from "./components/IntelligencePreviewPanel";
 import PricingRequestForm from "./components/PricingRequestForm";
 import { analyzeProjectProfile } from "./lib/intelligence/rulesEngine";
+import { buildRateIntelligenceContext } from "./lib/intelligence/buildRateIntelligenceContext";
 import { calculateBoqTotals } from "./lib/boq/calculateBoqTotals";
 import {
   buildPricingRequest,
@@ -341,26 +342,52 @@ export default function Page() {
     setGrandTotal(recalculatedBoq.grandTotal);
   };
 
+  const intelligenceProfile = analyzeProjectProfile({
+    projectType,
+    buildingCategory,
+    constructionMethod,
+    qualityLevel,
+  });
+
   if (!authChecked) {
     return (
-      <div style={{ padding: 40 }}>
-        Loading Thapello AI...
+      <div className="loading-screen">
+        <span className="brand-mark">TH</span>
+        <span>Loading workspace</span>
       </div>
     );
   }
 
   return (
-    <div
-      className="app-shell"
-      style={{
-        maxWidth: "1200px",
-        margin: "0 auto",
-        padding: "30px",
-      }}
-    >
-      <h1>Thapello AI</h1>
+    <div className="app-shell">
+      <header className="app-header">
+        <div className="app-header__brand">
+          <span className="brand-mark">TH</span>
+          <div>
+            <strong>Thapello</strong>
+            <span>Cost intelligence workspace</span>
+          </div>
+        </div>
+        <div className="app-header__project">
+          <span>Current project</span>
+          <strong>{projectName || "Untitled project"}</strong>
+          <small>{projectType || "Project type pending"} · {area ? `${area} m²` : "Area pending"}</small>
+        </div>
+      </header>
 
-      <p>Quantity Surveying BOQ Generator</p>
+      <main className="app-main">
+        <section className="workspace-intro">
+          <div>
+            <div className="section-kicker">Quantity surveying / V1 workspace</div>
+            <h1>Build a defensible cost view.</h1>
+            <p>Organise project context, review reference evidence, and enter the BOQ price with control.</p>
+          </div>
+          <div className="workspace-intro__meta">
+            <span className="workspace-intro__meta-label">Workspace status</span>
+            <strong>{boq.length > 0 ? "Active BOQ" : "Ready for a request"}</strong>
+            <span>{boq.filter((item) => item.pricingRequest).length} pricing requests</span>
+          </div>
+        </section>
 
       <PricingRequestForm
         description={requestDescription}
@@ -378,49 +405,55 @@ export default function Page() {
         </p>
       )}
 
-      <hr />
+      <section className="project-overview" aria-labelledby="project-overview-title">
+        <div className="section-heading">
+          <div>
+            <div className="section-kicker">Project setup</div>
+            <h2 id="project-overview-title">Project context</h2>
+          </div>
+          <span className="section-heading__hint">Context informs review, never replaces pricing.</span>
+        </div>
+        <div className="project-overview__grid">
+          <ProjectDetailsForm
+            projectName={projectName}
+            area={area}
+            location={location}
+            currency={currency}
+            setProjectName={setProjectName}
+            setArea={setArea}
+            setLocation={setLocation}
+            setCurrency={setCurrency}
+            generateBOQ={generateBOQ}
+            isGenerating={isGenerating}
+            saveProject={saveProject}
+            isSaving={isSaving}
+            loadProjects={loadProjects}
+            resetBOQ={resetBOQ}
+          />
+          <div className="project-overview__intelligence">
+            <ProjectIntelligenceProfile
+              projectType={projectType}
+              setProjectType={setProjectType}
+              buildingCategory={buildingCategory}
+              setBuildingCategory={setBuildingCategory}
+              constructionMethod={constructionMethod}
+              setConstructionMethod={setConstructionMethod}
+              qualityLevel={qualityLevel}
+              setQualityLevel={setQualityLevel}
+            />
+            <IntelligencePreviewPanel
+              analysis={analyzeProjectProfile({
+                projectType,
+                buildingCategory,
+                constructionMethod,
+                qualityLevel,
+              })}
+            />
+          </div>
+        </div>
+      </section>
 
-      <ProjectDetailsForm
-        projectName={projectName}
-        area={area}
-        location={location}
-        currency={currency}
-        setProjectName={setProjectName}
-        setArea={setArea}
-        setLocation={setLocation}
-        setCurrency={setCurrency}
-        generateBOQ={generateBOQ}
-        isGenerating={isGenerating}
-        saveProject={saveProject}
-        isSaving={isSaving}
-        loadProjects={loadProjects}
-        resetBOQ={resetBOQ}
-      />
-
-      <ProjectIntelligenceProfile
-        projectType={projectType}
-        setProjectType={setProjectType}
-        buildingCategory={buildingCategory}
-        setBuildingCategory={setBuildingCategory}
-        constructionMethod={constructionMethod}
-        setConstructionMethod={setConstructionMethod}
-        qualityLevel={qualityLevel}
-        setQualityLevel={setQualityLevel}
-      />
-
-      <IntelligencePreviewPanel
-        analysis={analyzeProjectProfile({
-          projectType,
-          buildingCategory,
-          constructionMethod,
-          qualityLevel,
-        })}
-      />
-
-      <ExportControls
-        exportPDF={exportPDF}
-        exportExcel={exportExcel}
-      />
+      <ExportControls exportPDF={exportPDF} exportExcel={exportExcel} />
 
       {boq.length > 0 && (
         <>
@@ -430,27 +463,34 @@ export default function Page() {
             addItem={addItem}
             deleteItem={deleteItem}
             currency={currency}
+            projectProfile={{
+              projectType,
+              buildingCategory,
+              constructionMethod,
+              qualityLevel,
+            }}
+            intelligenceProfile={intelligenceProfile}
+            benchmarks={[]}
           />
 
-          <div
-            style={{
-              marginTop: "20px",
-              fontSize: "20px",
-              fontWeight: "bold",
-            }}
-          >
-            Grand Total: {currency}
-            {grandTotal.toFixed(2)}
+          <div className="grand-total" aria-label="Grand total">
+            <span>Calculated BOQ total</span>
+            <strong>{currency}{grandTotal.toFixed(2)}</strong>
           </div>
         </>
       )}
 
-      <hr style={{ marginTop: "40px" }} />
-
-      <SavedProjectsList
-        projects={projects}
-        openProject={openProject}
-      />
+      <section className="saved-projects-section" aria-labelledby="saved-projects-title">
+        <div className="section-heading">
+          <div>
+            <div className="section-kicker">Workspace history</div>
+            <h2 id="saved-projects-title">Saved projects</h2>
+          </div>
+          <span className="section-heading__hint">Resume a previous cost view.</span>
+        </div>
+        <SavedProjectsList projects={projects} openProject={openProject} />
+      </section>
+      </main>
     </div>
   );
 }

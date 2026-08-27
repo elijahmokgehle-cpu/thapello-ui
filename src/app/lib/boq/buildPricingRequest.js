@@ -81,14 +81,29 @@ export function getPricingRequestStatus(item = {}) {
     return null;
   }
 
-  return item.rate === undefined ? "Pricing Required" : "Priced";
+  const costFields = ["materialRate", "labourRate", "otherCost"];
+  const hasPricingInput = costFields.some(
+    (field) => item[field] !== undefined && item[field] !== ""
+  );
+
+  if (!hasPricingInput) {
+    return "Pricing Required";
+  }
+
+  const hasCompleteCostBreakdown = costFields.every(
+    (field) => item[field] !== undefined && item[field] !== ""
+  );
+
+  return item.rate !== undefined && hasCompleteCostBreakdown
+    ? "Priced"
+    : "Pricing In Progress";
 }
 
 /**
  * Summarize request completion without creating redundant project state.
  *
  * @param {Array} items
- * @returns {{ requested: number, completed: number, requiringPricing: number }}
+ * @returns {{ requested: number, completed: number, inProgress: number, requiringPricing: number }}
  */
 export function summarizePricingRequests(items = []) {
   const requests = Array.isArray(items)
@@ -97,10 +112,14 @@ export function summarizePricingRequests(items = []) {
   const completed = requests.filter(
     (item) => getPricingRequestStatus(item) === "Priced"
   ).length;
+  const inProgress = requests.filter(
+    (item) => getPricingRequestStatus(item) === "Pricing In Progress"
+  ).length;
 
   return {
     requested: requests.length,
     completed,
-    requiringPricing: requests.length - completed,
+    inProgress,
+    requiringPricing: requests.length - completed - inProgress,
   };
 }

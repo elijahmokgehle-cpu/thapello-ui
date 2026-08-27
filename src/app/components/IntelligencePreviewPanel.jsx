@@ -14,50 +14,44 @@ export default function IntelligencePreviewPanel({ analysis }) {
   } = analysis;
 
   return (
-    <div
-      style={{
-        border: "1px solid #ddd",
-        borderRadius: "6px",
-        padding: "20px",
-        marginTop: "20px",
-        marginBottom: "20px",
-        background: "#fafafa",
-      }}
-    >
-      <h3>QS Intelligence Assessment</h3>
+    <section className="intelligence-preview" aria-labelledby="intelligence-preview-title">
+      <div className="subsection-heading">
+        <h3 id="intelligence-preview-title">Intelligence assessment</h3>
+        <span>Derived context</span>
+      </div>
 
-      <div style={{ marginTop: "12px" }}>
+      <div className="intelligence-preview__stat">
         <strong>Construction Complexity:</strong>
         <div>{constructionComplexity || "N/A"}</div>
       </div>
 
-      <div style={{ marginTop: "12px" }}>
+      <div className="intelligence-preview__stat">
         <strong>Cost Level:</strong>
         <div>{costLevel || "N/A"}</div>
       </div>
 
-      <div style={{ marginTop: "12px" }}>
+      <div className="intelligence-preview__stat">
         <strong>Labour Intensity:</strong>
         <div>{labourIntensity || "N/A"}</div>
       </div>
 
-      <div style={{ marginTop: "12px" }}>
+      <div className="intelligence-preview__stat">
         <strong>Material Profile:</strong>
-        <ul style={{ marginTop: "8px" }}>
+        <ul>
           {(materialProfile || []).map((item) => (
             <li key={item}>{item}</li>
           ))}
         </ul>
       </div>
 
-      <div style={{ marginTop: "12px" }}>
+      <div className="intelligence-preview__stat intelligence-preview__recommendations">
         <strong>Recommendations:</strong>
-        <ul style={{ marginTop: "8px" }}>
+        <ul>
           {(recommendations || []).map((item) => (
             <li key={item}>{item}</li>
           ))}
         </ul>
       </div>
-    </div>
+    </section>
   );
 }

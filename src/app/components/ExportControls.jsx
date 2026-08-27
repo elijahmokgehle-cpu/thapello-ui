@@ -2,9 +2,12 @@
 
 export default function ExportControls({ exportPDF, exportExcel }) {
   return (
-    <>
-      <button onClick={exportPDF}>Export PDF</button>
-      <button onClick={exportExcel}>Export Excel</button>
-    </>
+    <section className="export-bar" aria-label="Export actions">
+      <span>Shareable outputs</span>
+      <div>
+        <button className="button-secondary" onClick={exportPDF}>Export PDF</button>
+        <button className="button-secondary" onClick={exportExcel}>Export Excel</button>
+      </div>
+    </section>
   );
 }

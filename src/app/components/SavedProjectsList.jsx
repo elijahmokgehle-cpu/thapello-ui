@@ -2,43 +2,24 @@
 
 export default function SavedProjectsList({ projects, openProject }) {
   return (
-    <>
-      <h2>Saved Projects</h2>
-
+    <div className="saved-projects-list">
       {projects.length === 0 ? (
-        <p>No saved projects found.</p>
+        <div className="empty-state">
+          <span className="empty-state__icon">↳</span>
+          <strong>No saved projects yet</strong>
+          <p>Save a project workspace to return to its BOQ and pricing context.</p>
+        </div>
       ) : (
-        <div
-          style={{
-            display: "grid",
-            gap: "10px",
-            marginTop: "10px",
-          }}
-        >
+        <div className="saved-projects-list__grid">
           {projects.map((project) => (
-            <div
-              key={project.id}
-              style={{
-                border: "1px solid #ccc",
-                padding: "15px",
-              }}
-            >
+            <article className="saved-project-card" key={project.id}>
               <h3>{project.projectName}</h3>
-
-              <p>Area: {project.area}</p>
-              <p>Location: {project.location}</p>
-              <p>
-                Grand Total: {project.currency || "R"}
-                {Number(project.grandTotal || 0).toFixed(2)}
-              </p>
-
-              <button onClick={() => openProject(project)}>
-                Open Project
-              </button>
-            </div>
+              <div className="saved-project-card__meta"><span>{project.area || "Area not set"}</span><span>{project.location || "Location not set"}</span></div>
+              <div className="saved-project-card__footer"><strong>{project.currency || "R"}{Number(project.grandTotal || 0).toFixed(2)}</strong><button className="button-quiet" onClick={() => openProject(project)}>Open project <span aria-hidden="true">→</span></button></div>
+            </article>
           ))}
         </div>
       )}
-    </>
+    </div>
   );
 }

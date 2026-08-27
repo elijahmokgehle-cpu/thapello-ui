@@ -11,29 +11,22 @@ export default function ProjectIntelligenceProfile({
   setQualityLevel,
 }) {
   return (
-    <div
-      style={{
-        display: "grid",
-        gap: "10px",
-        marginTop: "20px",
-        marginBottom: "20px",
-        padding: "15px",
-        border: "1px solid #ddd",
-        borderRadius: "4px",
-      }}
-    >
-      <h3>Project Intelligence Profile</h3>
+    <section className="project-profile" aria-labelledby="project-profile-title">
+      <div className="subsection-heading">
+        <h3 id="project-profile-title">Project profile</h3>
+        <span>Classification inputs</span>
+      </div>
 
-      <select value={projectType} onChange={(e) => setProjectType(e.target.value)}>
+      <label>Project type<select value={projectType} onChange={(e) => setProjectType(e.target.value)}>
         <option value="">Select Project Type</option>
         <option value="Residential">Residential</option>
         <option value="Commercial">Commercial</option>
         <option value="Industrial">Industrial</option>
         <option value="Infrastructure">Infrastructure</option>
         <option value="Renovation">Renovation</option>
-      </select>
+      </select></label>
 
-      <select
+      <label>Building category<select
         value={buildingCategory}
         onChange={(e) => setBuildingCategory(e.target.value)}
       >
@@ -44,9 +37,9 @@ export default function ProjectIntelligenceProfile({
         <option value="Retail">Retail</option>
         <option value="Warehouse">Warehouse</option>
         <option value="Other">Other</option>
-      </select>
+      </select></label>
 
-      <select
+      <label>Construction method<select
         value={constructionMethod}
         onChange={(e) => setConstructionMethod(e.target.value)}
       >
@@ -55,15 +48,15 @@ export default function ProjectIntelligenceProfile({
         <option value="Reinforced concrete frame">Reinforced concrete frame</option>
         <option value="Steel structure">Steel structure</option>
         <option value="Modular">Modular</option>
-      </select>
+      </select></label>
 
-      <select value={qualityLevel} onChange={(e) => setQualityLevel(e.target.value)}>
+      <label>Quality level<select value={qualityLevel} onChange={(e) => setQualityLevel(e.target.value)}>
         <option value="">Select Quality Level</option>
         <option value="Economy">Economy</option>
         <option value="Standard">Standard</option>
         <option value="Premium">Premium</option>
         <option value="Luxury">Luxury</option>
-      </select>
-    </div>
+      </select></label>
+    </section>
   );
 }
