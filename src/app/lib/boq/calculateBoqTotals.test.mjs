@@ -2,14 +2,30 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { POST } from "../../api/boq/route.js";
-import { validateBoqItem } from "./boqItemContract.js";
+import { validateBoqItem, validateBoqItems } from "./boqItemContract.js";
 import {
   buildPricingRequest,
+  getPricingRequest,
   getPricingRequestStatus,
   pricingRequestToBoqItem,
   summarizePricingRequests,
 } from "./buildPricingRequest.js";
-import { calculateBoqTotals } from "./calculateBoqTotals.js";
+import { updateBoqItem } from "./boqItemContract.js";
+import {
+  classifyBoqItem,
+  calculateBoqItem,
+  calculateBoqPricing,
+  calculateBoqTotals,
+} from "./calculateBoqTotals.js";
+import { buildBoqExportData } from "./buildBoqExportData.js";
+import { buildSavedProjectSummary } from "./buildSavedProjectSummary.js";
+import { buildGenerationContext } from "./buildGenerationContext.js";
+import {
+  generateBoqItems,
+  mergeGeneratedBoqItems,
+} from "./generateBoqItems.js";
+import { listBoqStructures } from "./boqStructureRegistry.js";
+import { selectBoqStructure } from "./selectBoqStructure.js";
 import { analyzeProjectProfile } from "../intelligence/rulesEngine.js";
 import { buildRateIntelligenceContext } from "../intelligence/buildRateIntelligenceContext.js";
 import {
@@ -49,10 +65,30 @@ const breakdownItem = {
   name: "Concrete",
   qty: 10,
   unit: "m3",
+  pricingBasis: "components",
+  componentApplicability: {
+    materialRate: "applicable",
+    labourRate: "applicable",
+    otherCost: "applicable",
+  },
   materialRate: 250,
   labourRate: 100,
   otherCost: 20,
 };
+
+const allApplicable = {
+  materialRate: "applicable",
+  labourRate: "applicable",
+  otherCost: "applicable",
+};
+
+function withComponentBasis(item) {
+  return {
+    ...item,
+    pricingBasis: "components",
+    componentApplicability: { ...allApplicable },
+  };
+}
 
 test("preserves legacy rates when margin is absent", () => {
   const { items, grandTotal } = calculateBoqTotals([legacyItem]);
@@ -60,7 +96,9 @@ test("preserves legacy rates when margin is absent", () => {
   assert.equal(items[0].baseRate, 100);
   assert.equal(items[0].marginAmount, 0);
   assert.equal(items[0].rate, 100);
-  assert.equal(items[0].total, 1000);
+  assert.equal(items[0].total, undefined);
+  assert.equal(items[0].provisionalTotal, 1000);
+  assert.equal(items[0].pricingStatus, "provisional");
   assert.equal(grandTotal, 1000);
 });
 
@@ -112,7 +150,8 @@ test("treats an empty margin as absent", () => {
 
   assert.equal(items[0].marginAmount, 0);
   assert.equal(items[0].rate, 100);
-  assert.equal(items[0].total, 1000);
+  assert.equal(items[0].total, undefined);
+  assert.equal(items[0].provisionalTotal, 1000);
 });
 
 test("recalculates cleared breakdown fields without stale rates", () => {
@@ -130,10 +169,11 @@ test("recalculates cleared breakdown fields without stale rates", () => {
     },
   ]);
 
-  assert.equal(items[0].baseRate, 0);
-  assert.equal(items[0].marginAmount, 0);
-  assert.equal(items[0].rate, 0);
-  assert.equal(items[0].total, 0);
+  assert.equal(items[0].baseRate, undefined);
+  assert.equal(items[0].marginAmount, undefined);
+  assert.equal(items[0].rate, undefined);
+  assert.equal(items[0].total, undefined);
+  assert.equal(items[0].pricingStatus, "incomplete");
 });
 
 test("rejects invalid margin values", () => {
@@ -163,7 +203,8 @@ test("does not retain derived values after an invalid margin edit", () => {
   assert.equal(items[0].baseRate, 370);
   assert.equal(items[0].marginAmount, undefined);
   assert.equal(items[0].rate, undefined);
-  assert.equal(items[0].total, 0);
+  assert.equal(items[0].total, undefined);
+  assert.equal(items[0].pricingStatus, "invalid");
 });
 
 test("preserves legacy BOQ totals and quantity editing", () => {
@@ -177,31 +218,172 @@ test("preserves legacy BOQ totals and quantity editing", () => {
   ]);
 
   assert.deepEqual(
-    [initial.items[0].total, initial.items[1].total, initial.grandTotal],
+    [initial.items[0].provisionalTotal, initial.items[1].provisionalTotal, initial.grandTotal],
     [1000, 1000, 2000]
   );
   assert.deepEqual(
-    [updated.items[0].total, updated.items[1].total, updated.grandTotal],
+    [updated.items[0].provisionalTotal, updated.items[1].provisionalTotal, updated.grandTotal],
     [2000, 1000, 3000]
   );
 });
 
-test("keeps the BOQ API response compatible", async () => {
-  const response = await POST(
+test("requires a registered BOQ structure and returns its generation result", async () => {
+  const missingSelection = await POST(
     new Request("http://localhost/api/boq", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
     })
   );
+  assert.equal(missingSelection.status, 422);
+
+  const unsupportedSelection = await POST(
+    new Request("http://localhost/api/boq", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ structureId: "unregistered" }),
+    })
+  );
+  assert.equal(unsupportedSelection.status, 422);
+  assert.match(
+    (await unsupportedSelection.json()).error,
+    /not supported/i
+  );
+
+  const response = await POST(
+    new Request("http://localhost/api/boq", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        structureId: "flat-manual",
+        projectName: "Test project",
+        area: "120",
+        location: "Cape Town",
+        projectType: "Commercial",
+        buildingCategory: "Office",
+        constructionMethod: "Reinforced concrete frame",
+        qualityLevel: "Standard",
+      }),
+    })
+  );
   const data = await response.json();
 
   assert.equal(response.status, 200);
   assert.ok(Array.isArray(data.items));
-  assert.equal(typeof data.grandTotal, "number");
+  assert.deepEqual(data.items, []);
+  assert.equal(data.grandTotal, null);
+  assert.equal(data.generationStatus, "definitions-unavailable");
   assert.ok(data.boqDocument);
   assert.ok(data.generationContext);
-  assert.deepEqual(data.boqDocument.sections, []);
+  assert.deepEqual(
+    data.boqDocument.sections.map(({ id }) => id),
+    [
+      "preliminaries",
+      "earthworks",
+      "concrete",
+      "formwork",
+      "reinforcement",
+      "masonry",
+      "roofing",
+      "finishes",
+    ]
+  );
+  assert.equal(data.boqDocument.structure.id, "flat-manual");
+  assert.equal(data.generationContext.projectContext.projectName, "Test project");
+  assert.equal(data.generationContext.projectContext.area, "120");
+  assert.equal(data.generationContext.projectContext.location, "Cape Town");
+  assert.equal(data.generationContext.intelligence.normalizedProfile.projectType, "Commercial");
+  assert.deepEqual(data.generationContext.intelligence.missingProfileFields, []);
+  assert.deepEqual(data.generationContext.missingProjectContextFields, []);
+
+  const incompleteContextResponse = await POST(
+    new Request("http://localhost/api/boq", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ structureId: "flat-manual" }),
+    })
+  );
+  const incompleteContextData = await incompleteContextResponse.json();
+  assert.equal(incompleteContextResponse.status, 200);
+  assert.deepEqual(
+    incompleteContextData.generationContext.intelligence.missingProfileFields,
+    ["projectType", "buildingCategory", "constructionMethod", "qualityLevel"]
+  );
+  assert.deepEqual(
+    incompleteContextData.generationContext.missingProjectContextFields,
+    ["projectName", "area", "location"]
+  );
+  assert.match(incompleteContextData.message, /Project profile unspecified/);
+  assert.match(incompleteContextData.message, /Project context unspecified/);
+});
+
+test("BOQ structure registry is stable and selection rejects missing or unsupported ids", () => {
+  const structures = listBoqStructures();
+  assert.equal(structures.length, 1);
+  assert.equal(new Set(structures.map(({ id }) => id)).size, structures.length);
+  assert.ok(structures.every(({ id, label, sections, itemDefinitions }) =>
+    typeof id === "string" &&
+    typeof label === "string" &&
+    Array.isArray(sections) &&
+    Array.isArray(itemDefinitions)
+  ));
+
+  const context = buildGenerationContext({
+    projectType: "Residential",
+    buildingCategory: "House",
+  });
+  assert.equal(selectBoqStructure(context).valid, false);
+  assert.equal(selectBoqStructure(context, "unknown").valid, false);
+  const selected = selectBoqStructure(context, "flat-manual");
+  assert.equal(selected.valid, true);
+  assert.equal(selected.structure.id, "flat-manual");
+  assert.equal(selected.structure.sections.length, 8);
+});
+
+test("registered flat manual structure does not invent BOQ rows or pricing", () => {
+  const generationContext = buildGenerationContext({
+    projectName: "Test project",
+    projectType: "Residential",
+  });
+  const selected = selectBoqStructure(generationContext, "flat-manual");
+  const generated = generateBoqItems({
+    ...generationContext,
+    selectedStructure: selected.structure,
+  });
+
+  assert.equal(generated.status, "definitions-unavailable");
+  assert.deepEqual(generated.items, []);
+  assert.match(generated.message, /no approved preset item definitions/i);
+  assert.equal(generated.items.some((item) =>
+    "qty" in item || "rate" in item || "manualRate" in item
+  ), false);
+});
+
+test("merging generated unpriced rows preserves existing manual pricing", () => {
+  const existing = {
+    name: "Existing manual row",
+    qty: 2,
+    unit: "item",
+    pricingBasis: "manual",
+    manualRate: 15,
+    marginPercent: 10,
+  };
+  const generated = {
+    name: "Generated placeholder",
+    qty: "",
+    unit: "",
+    pricingBasis: "unresolved",
+  };
+  const merged = mergeGeneratedBoqItems([existing], [generated]);
+
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].manualRate, 15);
+  assert.equal(merged[0].marginPercent, 10);
+  assert.equal(merged[0].rate, calculateBoqTotals([existing]).items[0].rate);
+  assert.equal(merged[0].total, calculateBoqTotals([existing]).items[0].total);
+  assert.equal(merged[1].pricingStatus, "provisional");
+  assert.equal(merged[1].rate, undefined);
+  assert.equal(merged[1].total, undefined);
 });
 
 test("builds a complete pricing request and unpriced BOQ item", () => {
@@ -218,12 +400,10 @@ test("builds a complete pricing request and unpriced BOQ item", () => {
     unit: "m²",
   });
   assert.deepEqual(item, {
+    quantitySource: "manual",
     name: "Ceramic floor tiles",
-    pricingRequest: {
-      description: "Ceramic floor tiles",
-      quantity: "100",
-      unit: "m²",
-    },
+    pricingRequest: true,
+    pricingBasis: "unresolved",
     qty: "100",
     unit: "m²",
   });
@@ -240,17 +420,28 @@ test("identifies and preserves request context through pricing completion", () =
     })
   );
 
-  assert.deepEqual(item.pricingRequest, {
+  assert.equal(item.pricingRequest, true);
+  assert.deepEqual(getPricingRequest(item, { projectName: "Office" }), {
     description: "Ceramic floor tiles",
     quantity: "100",
     unit: "m²",
     projectContext: { projectName: "Office" },
   });
   assert.equal(calculateBoqTotals([item]).items[0].rate, undefined);
+  const edited = updateBoqItem(item, {
+    name: "Revised ceramic floor tiles",
+    qty: "120",
+    unit: "m2",
+  });
+  assert.deepEqual(getPricingRequest(edited), {
+    description: "Revised ceramic floor tiles",
+    quantity: "120",
+    unit: "m2",
+  });
 
   const completed = calculateBoqTotals([
     {
-      ...item,
+      ...withComponentBasis(edited),
       materialRate: "250",
       labourRate: "100",
       otherCost: "20",
@@ -258,9 +449,10 @@ test("identifies and preserves request context through pricing completion", () =
     },
   ]).items[0];
 
-  assert.deepEqual(completed.pricingRequest, item.pricingRequest);
+  assert.equal(completed.pricingRequest, true);
+  assert.equal(completed.name, "Revised ceramic floor tiles");
   assert.ok(Math.abs(completed.rate - 411.1111111111111) < 1e-10);
-  assert.ok(Math.abs(completed.total - 41111.11111111111) < 1e-8);
+  assert.ok(Math.abs(completed.total - 49333.33333333333) < 1e-8);
 });
 
 test("derives request status and summary for multiple requests", () => {
@@ -290,7 +482,7 @@ test("derives request status and summary for multiple requests", () => {
   const priced = calculateBoqTotals([
     requests[0],
     {
-      ...requests[1],
+      ...withComponentBasis(requests[1]),
       materialRate: 250,
       labourRate: 100,
       otherCost: 20,
@@ -301,7 +493,7 @@ test("derives request status and summary for multiple requests", () => {
 
   assert.deepEqual(
     priced.map((item) => getPricingRequestStatus(item)),
-    ["Pricing Required", "Priced", "Pricing Required"]
+    ["Clarification Required", "Priced", "Clarification Required"]
   );
   assert.deepEqual(summarizePricingRequests(priced), {
     requested: 3,
@@ -325,9 +517,17 @@ test("derives required, in-progress, and priced states from request inputs", () 
     buildPricingRequest({ description: "Priced", quantity: 1, unit: "item" })
   );
   const calculated = calculateBoqTotals([
-    required,
-    { ...inProgress, materialRate: 100 },
-    { ...priced, materialRate: 100, labourRate: 20, otherCost: 5 },
+    withComponentBasis(required),
+    {
+      ...withComponentBasis(inProgress),
+      materialRate: 100,
+    },
+    {
+      ...withComponentBasis(priced),
+      materialRate: 100,
+      labourRate: 20,
+      otherCost: 5,
+    },
   ]).items;
 
   assert.deepEqual(
@@ -340,7 +540,7 @@ test("derives required, in-progress, and priced states from request inputs", () 
     inProgress: 1,
     requiringPricing: 1,
   });
-  assert.equal(calculated[1].rate, 100);
+  assert.equal(calculated[1].provisionalRate, 100);
   assert.equal(calculated[2].rate, 125);
 });
 
@@ -350,8 +550,10 @@ test("supports requests with missing quantity or unit", () => {
       buildPricingRequest({ description: "Plastering" })
     ),
     {
+      quantitySource: "manual",
       name: "Plastering",
-      pricingRequest: { description: "Plastering" },
+      pricingRequest: true,
+      pricingBasis: "unresolved",
     }
   );
   assert.deepEqual(
@@ -359,8 +561,10 @@ test("supports requests with missing quantity or unit", () => {
       buildPricingRequest({ description: "1000 bricks", quantity: 1000 })
     ),
     {
+      quantitySource: "manual",
       name: "1000 bricks",
-      pricingRequest: { description: "1000 bricks", quantity: 1000 },
+      pricingRequest: true,
+      pricingBasis: "unresolved",
       qty: 1000,
     }
   );
@@ -372,6 +576,8 @@ test("preserves explicitly supplied pricing inputs without inventing rates", () 
     quantity: "100",
     unit: "m²",
     pricingInputs: {
+      pricingBasis: "components",
+      componentApplicability: allApplicable,
       materialRate: "250",
       labourRate: "100",
       otherCost: "20",
@@ -382,20 +588,13 @@ test("preserves explicitly supplied pricing inputs without inventing rates", () 
   const calculated = calculateBoqTotals([item]).items[0];
 
   assert.deepEqual(item, {
+    quantitySource: "manual",
     name: "Ceramic floor tiles",
-    pricingRequest: {
-      description: "Ceramic floor tiles",
-      quantity: "100",
-      unit: "m²",
-      pricingInputs: {
-        materialRate: "250",
-        labourRate: "100",
-        otherCost: "20",
-        marginPercent: "10",
-      },
-    },
+    pricingRequest: true,
     qty: "100",
     unit: "m²",
+    pricingBasis: "components",
+    componentApplicability: allApplicable,
     materialRate: "250",
     labourRate: "100",
     otherCost: "20",
@@ -439,13 +638,10 @@ test("does not fabricate pricing for a request without pricing inputs", () => {
   assert.equal("labourRate" in item, false);
   assert.equal("otherCost" in item, false);
   assert.equal("marginPercent" in item, false);
-  assert.deepEqual(item.pricingRequest, {
-    description: "Concrete",
-    quantity: 10,
-    unit: "m³",
-  });
+  assert.equal(item.pricingRequest, true);
   assert.equal(calculated.rate, undefined);
-  assert.equal(calculated.total, 0);
+  assert.equal(calculated.total, undefined);
+  assert.equal(calculated.pricingStatus, "provisional");
 });
 
 test("preserves editable BOQ state through save/load serialization", () => {
@@ -454,6 +650,8 @@ test("preserves editable BOQ state through save/load serialization", () => {
       name: "Concrete",
       qty: "10",
       unit: "m3",
+      pricingBasis: "components",
+      componentApplicability: { ...allApplicable },
       materialRate: "250",
       labourRate: "100",
       otherCost: "20",
@@ -487,14 +685,15 @@ test("preserves editable BOQ state through save/load serialization", () => {
   assert.ok(Math.abs(resumed.items[0].rate - 411.1111111111111) < 1e-10);
   assert.ok(Math.abs(resumed.items[0].total - 4111.111111111111) < 1e-10);
   assert.equal(resumed.items[1].rate, 2);
-  assert.equal(resumed.items[1].total, 1000);
+  assert.equal(resumed.items[1].total, undefined);
+  assert.equal(resumed.items[1].provisionalTotal, 1000);
   assert.equal(resumed.items[2].rate, undefined);
   assert.deepEqual(resumed.items[2].pricingRequest, {
     description: "Ceramic floor tiles",
     quantity: 100,
     unit: "m2",
   });
-  assert.equal(resumed.items[2].total, 0);
+  assert.equal(resumed.items[2].total, undefined);
   assert.ok(Math.abs(resumed.grandTotal - 5111.111111111111) < 1e-10);
 });
 
@@ -524,7 +723,7 @@ test("preserves multiple request statuses and context through save/load", () => 
   ];
   const saved = calculateBoqTotals([
     {
-      ...items[0],
+      ...withComponentBasis(items[0]),
       materialRate: 250,
       labourRate: 100,
       otherCost: 20,
@@ -532,7 +731,7 @@ test("preserves multiple request statuses and context through save/load", () => 
     },
     items[1],
     {
-      ...items[2],
+      ...withComponentBasis(items[2]),
       materialRate: 500,
       labourRate: 100,
       otherCost: 0,
@@ -545,10 +744,10 @@ test("preserves multiple request statuses and context through save/load", () => 
 
   assert.deepEqual(
     resumed.map((item) => getPricingRequestStatus(item)),
-    ["Priced", "Pricing Required", "Priced"]
+    ["Priced", "Clarification Required", "Priced"]
   );
   assert.deepEqual(
-    resumed.map((item) => item.pricingRequest.description),
+    resumed.map((item) => item.name),
     ["Ceramic floor tiles", "Suspended gypsum ceiling", "Internal timber doors"]
   );
   assert.deepEqual(summarizePricingRequests(resumed), {
@@ -565,6 +764,8 @@ test("recalculates edited and cleared pricing after resume", () => {
       name: "Concrete",
       qty: 10,
       unit: "m3",
+      pricingBasis: "components",
+      componentApplicability: { ...allApplicable },
       materialRate: 250,
       labourRate: 100,
       otherCost: 20,
@@ -582,18 +783,31 @@ test("recalculates edited and cleared pricing after resume", () => {
     },
   ]).items[0];
 
-  assert.equal(edited.baseRate, 0);
-  assert.equal(edited.marginAmount, 0);
-  assert.equal(edited.rate, 0);
-  assert.equal(edited.total, 0);
+  assert.equal(edited.baseRate, undefined);
+  assert.equal(edited.marginAmount, undefined);
+  assert.equal(edited.rate, undefined);
+  assert.equal(edited.total, undefined);
+  assert.equal(edited.pricingStatus, "incomplete");
 });
 
 test("builds complete rate intelligence context from existing project intelligence", () => {
-  const request = buildPricingRequest({
-    description: "Office floor tiles",
-    quantity: 120,
-    unit: "m²",
-  });
+  const request = {
+    ...buildPricingRequest({
+      description: "Office floor tiles",
+      quantity: 120,
+      unit: "m²",
+    }),
+    specification: "Commercial ceramic floor tiles",
+    currency: "ZAR",
+    pricingDate: "2026-06-01",
+    projectContext: {
+      location: {
+        country: "South Africa",
+        province: "Gauteng",
+        city: "Johannesburg",
+      },
+    },
+  };
   const projectProfile = {
     projectType: "Commercial",
     buildingCategory: "Office",
@@ -612,6 +826,9 @@ test("builds complete rate intelligence context from existing project intelligen
     description: "Office floor tiles",
     quantity: 120,
     unit: "m²",
+    specification: "Commercial ceramic floor tiles",
+    currency: "ZAR",
+    pricingDate: "2026-06-01",
   });
   assert.deepEqual(context.projectProfile, projectProfile);
   assert.equal(context.intelligence.constructionComplexity, "High");
@@ -646,6 +863,10 @@ test("marks missing context without fabricating intelligence values", () => {
   assert.deepEqual(context.intelligence.materialProfile, []);
   assert.ok(context.missingFields.includes("Quantity"));
   assert.ok(context.missingFields.includes("Quality Level"));
+  assert.ok(context.missingFields.includes("Specification"));
+  assert.ok(context.missingFields.includes("Currency"));
+  assert.ok(context.missingFields.includes("Pricing Date"));
+  assert.ok(context.missingFields.includes("Location"));
 });
 
 test("reconstructs deterministic context without mutating inputs", () => {
@@ -653,6 +874,16 @@ test("reconstructs deterministic context without mutating inputs", () => {
     description: "Concrete slab",
     quantity: "250",
     unit: "m²",
+    specification: "25 MPa concrete",
+    currency: "ZAR",
+    pricingDate: "2026-06-01",
+    projectContext: {
+      location: {
+        country: "South Africa",
+        province: "Gauteng",
+        city: "Johannesburg",
+      },
+    },
   };
   const projectProfile = {
     projectType: "Residential",
@@ -701,7 +932,8 @@ test("supports legacy requests and save-resume context reconstruction", () => {
   const context = buildRateIntelligenceContext({ request: legacyRequest });
 
   assert.equal(resumed.rate, 25);
-  assert.equal(resumed.total, 250);
+  assert.equal(resumed.total, undefined);
+  assert.equal(resumed.provisionalTotal, 250);
   assert.equal(context.status, "Context Incomplete");
   assert.equal(context.intelligence.constructionComplexity, null);
   assert.equal(context.intelligence.costLevel, null);
@@ -945,6 +1177,8 @@ test("reference summaries derive coverage without mutating BOQ pricing", () => {
       qty: 10,
       unit: "m²",
       pricingRequest: { description: "Concrete slab", quantity: 10, unit: "m²" },
+      pricingBasis: "components",
+      componentApplicability: { ...allApplicable },
       materialRate: 50,
       labourRate: 20,
       otherCost: 0,
@@ -1090,7 +1324,20 @@ test("assesses no, weak, usable, and strong reference evidence deterministically
     benchmarks: [{ id: "weak", description: "Concrete", unit: "m²", rate: 100, sourceType: "published_reference", sourceName: "Source A" }],
   });
   const usableContext = buildRateIntelligenceContext({
-    request: { description: "Concrete", unit: "m²" },
+    request: {
+      description: "Concrete",
+      unit: "m²",
+      specification: "25 MPa concrete",
+      currency: "ZAR",
+      pricingDate: "2026-06-01",
+      projectContext: {
+        location: {
+          country: "South Africa",
+          province: "Gauteng",
+          city: "Johannesburg",
+        },
+      },
+    },
     projectProfile: { projectType: "Commercial" },
   });
   const usable = assessReferenceRates({
@@ -1098,7 +1345,20 @@ test("assesses no, weak, usable, and strong reference evidence deterministically
     benchmarks: [{ id: "usable", description: "Concrete", unit: "m²", rate: 100, sourceType: "published_reference", sourceName: "Source A", applicability: { projectType: "Commercial" } }],
   });
   const strongContext = buildRateIntelligenceContext({
-    request: { description: "Concrete", unit: "m²" },
+    request: {
+      description: "Concrete",
+      unit: "m²",
+      specification: "25 MPa concrete",
+      currency: "ZAR",
+      pricingDate: "2026-06-01",
+      projectContext: {
+        location: {
+          country: "South Africa",
+          province: "Gauteng",
+          city: "Johannesburg",
+        },
+      },
+    },
     projectProfile: { projectType: "Commercial", buildingCategory: "Office", constructionMethod: "Reinforced concrete frame" },
     intelligenceProfile: analyzeProjectProfile({ projectType: "Commercial", buildingCategory: "Office", constructionMethod: "Reinforced concrete frame" }),
   });
@@ -1137,19 +1397,24 @@ test("assesses no, weak, usable, and strong reference evidence deterministically
 
 test("assesses independent support, stale references, and conflicting ranges without averaging", () => {
   const context = buildRateIntelligenceContext({
-    request: { description: "Concrete", unit: "m²" },
+    request: {
+      description: "Concrete",
+      unit: "m²",
+      specification: "25 MPa concrete",
+      currency: "ZAR",
+    },
     projectProfile: { projectType: "Commercial" },
   });
   const references = [
-    { id: "a", description: "Concrete", unit: "m²", rateRange: { low: 100, high: 130 }, sourceType: "published_reference", sourceName: "Source A", effectiveDate: "2024-01-01" },
-    { id: "b", description: "Concrete", unit: "m²", rateRange: { low: 110, high: 140 }, sourceType: "tender_rate", sourceName: "Source B", effectiveDate: "2025-01-01" },
+    { id: "a", description: "Concrete", unit: "m²", specification: "25 MPa concrete", currency: "ZAR", country: "South Africa", province: "Gauteng", city: "Johannesburg", rateRange: { low: 100, high: 130 }, sourceType: "published_reference", sourceName: "Source A", effectiveDate: "2024-01-01" },
+    { id: "b", description: "Concrete", unit: "m²", specification: "25 MPa concrete", currency: "ZAR", country: "South Africa", province: "Gauteng", city: "Johannesburg", rateRange: { low: 110, high: 140 }, sourceType: "tender_rate", sourceName: "Source B", effectiveDate: "2024-01-01" },
   ];
   const supported = assessReferenceRates({ context, benchmarks: references, asOfDate: "2026-08-27" });
   const conflicting = assessReferenceRates({
     context,
     benchmarks: [
       ...references,
-      { id: "c", description: "Concrete", unit: "m²", rateRange: { low: 300, high: 350 }, sourceType: "internal_rate", sourceName: "Source C" },
+      { id: "c", description: "Concrete", unit: "m²", specification: "25 MPa concrete", currency: "ZAR", country: "South Africa", province: "Gauteng", city: "Johannesburg", rateRange: { low: 300, high: 350 }, sourceType: "internal_rate", sourceName: "Source C", effectiveDate: "2024-01-01" },
     ],
   });
   const snapshot = JSON.parse(JSON.stringify(references));
@@ -1164,22 +1429,165 @@ test("assesses independent support, stale references, and conflicting ranges wit
   assert.deepEqual(references, snapshot);
 });
 
+test("does not combine references with unresolved currency or specification context", () => {
+  const context = buildRateIntelligenceContext({
+    request: {
+      description: "Concrete",
+      unit: "m³",
+      specification: "30 MPa concrete",
+      currency: "ZAR",
+      pricingDate: "2026-06-01",
+      projectContext: {
+        location: {
+          country: "South Africa",
+          province: "Gauteng",
+          city: "Johannesburg",
+        },
+      },
+    },
+  });
+  const baseReference = {
+    description: "Concrete",
+    unit: "m³",
+    specification: "30 MPa concrete",
+    currency: "ZAR",
+    rate: 100,
+    sourceType: "published_reference",
+    sourceName: "Reference source",
+    effectiveDate: "2026-01-01",
+    country: "South Africa",
+    province: "Gauteng",
+    city: "Johannesburg",
+  };
+  const currencyMismatch = assessReferenceRates({
+    context,
+    benchmarks: [
+      { ...baseReference, id: "zar" },
+      { ...baseReference, id: "usd", currency: "USD", verified: true },
+    ],
+    asOfDate: "2026-06-01",
+  });
+  const specificationMismatch = assessReferenceRates({
+    context,
+    benchmarks: [
+      { ...baseReference, id: "specified" },
+      { ...baseReference, id: "other-spec", specification: "25 MPa concrete" },
+    ],
+    asOfDate: "2026-06-01",
+  });
+  const dateMismatch = assessReferenceRates({
+    context,
+    benchmarks: [
+      { ...baseReference, id: "dated-a" },
+      { ...baseReference, id: "dated-b", effectiveDate: "2026-02-01" },
+    ],
+    asOfDate: "2026-06-01",
+  });
+  const locationMismatch = assessReferenceRates({
+    context,
+    benchmarks: [
+      { ...baseReference, id: "located-a" },
+      { ...baseReference, id: "located-b", city: "Cape Town" },
+    ],
+    asOfDate: "2026-06-01",
+  });
+  const incompleteContext = buildRateIntelligenceContext({
+    request: { description: "Concrete", unit: "m³" },
+  });
+  const unqualified = assessReferenceRates({
+    context: incompleteContext,
+    benchmarks: [
+      { ...baseReference, id: "missing-context-a", currency: undefined, specification: undefined },
+      { ...baseReference, id: "missing-context-b", currency: undefined, specification: undefined },
+    ],
+  });
+  const decision = buildReferencePricingDecision({
+    context: incompleteContext,
+    assessment: unqualified,
+  });
+
+  assert.equal(
+    currencyMismatch.rateRepresentation.type,
+    "incompatible_reference_currencies"
+  );
+  assert.equal(
+    currencyMismatch.candidates.find(({ benchmark }) => benchmark.id === "usd")
+      .currencyRelevance,
+    "Mismatch"
+  );
+  assert.equal(
+    currencyMismatch.candidates.find(({ benchmark }) => benchmark.id === "usd")
+      .sourceVerificationStatus,
+    "Claimed verified; not independently checked"
+  );
+  assert.equal(
+    specificationMismatch.rateRepresentation.type,
+    "incompatible_reference_specifications"
+  );
+  assert.equal(
+    dateMismatch.rateRepresentation.type,
+    "incompatible_reference_dates"
+  );
+  assert.equal(
+    locationMismatch.rateRepresentation.type,
+    "incompatible_reference_locations"
+  );
+  assert.equal(unqualified.rateRepresentation.type, "unqualified_references");
+  assert.equal(decision.status, "Evidence Insufficient");
+  assert.ok(decision.missingFields.includes("Currency"));
+  assert.ok(decision.missingFields.includes("Specification"));
+});
+
 test("builds explicit QS decisions and deterministic actions without changing pricing evidence", () => {
   const reference = {
     id: "decision-reference",
     description: "Concrete",
     unit: "m²",
+    specification: "25 MPa concrete",
+    currency: "ZAR",
     rate: 100,
     sourceType: "published_reference",
     sourceName: "Source A",
+    country: "South Africa",
+    province: "Gauteng",
+    city: "Johannesburg",
+    effectiveDate: "2026-01-01",
   };
-  const weakContext = buildRateIntelligenceContext({ request: { description: "Concrete", unit: "m²" } });
-  const usableContext = buildRateIntelligenceContext({
+  const weakContext = buildRateIntelligenceContext({
     request: { description: "Concrete", unit: "m²" },
+  });
+  const usableContext = buildRateIntelligenceContext({
+    request: {
+      description: "Concrete",
+      unit: "m²",
+      specification: "25 MPa concrete",
+      currency: "ZAR",
+      pricingDate: "2026-06-01",
+      projectContext: {
+        location: {
+          country: "South Africa",
+          province: "Gauteng",
+          city: "Johannesburg",
+        },
+      },
+    },
     projectProfile: { projectType: "Commercial" },
   });
   const strongContext = buildRateIntelligenceContext({
-    request: { description: "Concrete", unit: "m²" },
+    request: {
+      description: "Concrete",
+      unit: "m²",
+      specification: "25 MPa concrete",
+      currency: "ZAR",
+      pricingDate: "2026-06-01",
+      projectContext: {
+        location: {
+          country: "South Africa",
+          province: "Gauteng",
+          city: "Johannesburg",
+        },
+      },
+    },
     projectProfile: { projectType: "Commercial", buildingCategory: "Office", constructionMethod: "Reinforced concrete frame" },
     intelligenceProfile: analyzeProjectProfile({ projectType: "Commercial", buildingCategory: "Office", constructionMethod: "Reinforced concrete frame" }),
   });
@@ -1219,6 +1627,9 @@ test("classifies current and aging evidence, location mismatch, and single-rate 
     request: {
       description: "Concrete",
       unit: "m²",
+      specification: "25 MPa concrete",
+      currency: "ZAR",
+      pricingDate: "2026-06-01",
       projectContext: { location: { country: "South Africa", province: "Gauteng", city: "Johannesburg" } },
     },
   });
@@ -1226,6 +1637,12 @@ test("classifies current and aging evidence, location mismatch, and single-rate 
     id: "dated",
     description: "Concrete",
     unit: "m²",
+    specification: "25 MPa concrete",
+    currency: "ZAR",
+    effectiveDate: "2026-01-01",
+    country: "South Africa",
+    province: "Gauteng",
+    city: "Johannesburg",
     rate: 100,
     sourceType: "published_reference",
     sourceName: "Source A",
@@ -1248,7 +1665,14 @@ test("classifies current and aging evidence, location mismatch, and single-rate 
     }),
   });
   const mixed = assessReferenceRates({
-    context: buildRateIntelligenceContext({ request: { description: "Concrete", unit: "m²" } }),
+    context: buildRateIntelligenceContext({
+      request: {
+        description: "Concrete",
+        unit: "m²",
+        specification: "25 MPa concrete",
+        currency: "ZAR",
+      },
+    }),
     benchmarks: [
       baseReference,
       { ...baseReference, id: "range", rate: undefined, rateRange: { low: 90, high: 120 }, sourceName: "Source B" },
@@ -1263,4 +1687,805 @@ test("classifies current and aging evidence, location mismatch, and single-rate 
   assert.equal(mixed.rateRepresentation.type, "derived_range");
   assert.equal(mixed.rateRepresentation.low, 100);
   assert.equal(mixed.rateRepresentation.high, 100);
+});
+
+test("completes explicit manual pricing without a component breakdown", () => {
+  const item = {
+    name: "Manual item",
+    qty: 5,
+    unit: "item",
+    pricingBasis: "manual",
+    manualRate: 100,
+    marginPercent: 10,
+  };
+  const first = calculateBoqTotals([item]).items[0];
+  const second = calculateBoqTotals([first]).items[0];
+
+  assert.equal(first.pricingStatus, "complete");
+  assert.equal(first.baseRate, 100);
+  assert.ok(Math.abs(first.rate - 111.11111111111111) < 1e-10);
+  assert.ok(Math.abs(first.total - 555.5555555555555) < 1e-10);
+  assert.equal(second.manualRate, 100);
+  assert.equal(second.rate, first.rate);
+  assert.equal(validateBoqItem(item).valid, true);
+});
+
+test("manual basis ignores but retains inactive component values", () => {
+  const item = {
+    name: "Manual item",
+    qty: 2,
+    unit: "item",
+    pricingBasis: "manual",
+    manualRate: 45,
+    materialRate: "not a number",
+    labourRate: -5,
+    otherCost: 100,
+    marginPercent: 0,
+  };
+  const calculated = calculateBoqTotals([item]).items[0];
+
+  assert.equal(calculated.pricingStatus, "complete");
+  assert.equal(calculated.rate, 45);
+  assert.equal(calculated.materialRate, item.materialRate);
+  assert.equal(calculated.labourRate, item.labourRate);
+  assert.equal(calculated.otherCost, item.otherCost);
+  assert.equal(validateBoqItem(item).valid, true);
+});
+
+test("component basis requires explicit applicable values and excludes not-applicable fields", () => {
+  const item = {
+    name: "Component item",
+    qty: 2,
+    unit: "item",
+    pricingBasis: "components",
+    componentApplicability: {
+      materialRate: "applicable",
+      labourRate: "applicable",
+      otherCost: "not_applicable",
+    },
+    materialRate: 20,
+    labourRate: 5,
+    otherCost: "retained but excluded",
+  };
+  const calculated = calculateBoqTotals([item]).items[0];
+
+  assert.equal(calculated.pricingStatus, "complete");
+  assert.equal(calculated.baseRate, 25);
+  assert.equal(calculated.total, 50);
+  assert.equal(validateBoqItem(item).valid, true);
+
+  const incomplete = calculateBoqTotals([
+    { ...item, labourRate: "" },
+  ]).items[0];
+  assert.equal(incomplete.pricingStatus, "incomplete");
+  assert.equal(incomplete.rate, undefined);
+  assert.equal(incomplete.provisionalRate, 20);
+  assert.equal(incomplete.provisionalTotal, 40);
+  assert.equal(incomplete.total, undefined);
+});
+
+test("unresolved applicability remains provisional and is not treated as excluded", () => {
+  const item = {
+    name: "Unresolved component",
+    qty: 3,
+    unit: "item",
+    pricingBasis: "components",
+    componentApplicability: {
+      materialRate: "applicable",
+      labourRate: "unresolved",
+      otherCost: "not_applicable",
+    },
+    materialRate: 12,
+    otherCost: 900,
+  };
+  const calculated = calculateBoqTotals([item]).items[0];
+
+  assert.equal(calculated.pricingStatus, "provisional");
+  assert.equal(calculated.rate, undefined);
+  assert.equal(calculated.provisionalRate, 12);
+  assert.equal(calculated.provisionalTotal, 36);
+  assert.equal(validateBoqItem(item).classification, "provisional");
+
+  const missingApplicability = calculateBoqTotals([
+    {
+      ...item,
+      componentApplicability: {
+        materialRate: "applicable",
+        otherCost: "not_applicable",
+      },
+    },
+  ]).items[0];
+  assert.equal(missingApplicability.pricingStatus, "provisional");
+});
+
+test("supports mixed pricing bases and applicability within one BOQ", () => {
+  const items = [
+    {
+      name: "Materials and labour",
+      qty: 2,
+      unit: "item",
+      pricingBasis: "components",
+      componentApplicability: {
+        materialRate: "applicable",
+        labourRate: "applicable",
+        otherCost: "not_applicable",
+      },
+      materialRate: 20,
+      labourRate: 10,
+      otherCost: 900,
+    },
+    {
+      name: "Materials only",
+      qty: 3,
+      unit: "item",
+      pricingBasis: "components",
+      componentApplicability: {
+        materialRate: "applicable",
+        labourRate: "not_applicable",
+        otherCost: "not_applicable",
+      },
+      materialRate: 8,
+      labourRate: 500,
+      otherCost: 40,
+    },
+    {
+      name: "Labour only",
+      qty: 2,
+      unit: "item",
+      pricingBasis: "components",
+      componentApplicability: {
+        materialRate: "not_applicable",
+        labourRate: "applicable",
+        otherCost: "not_applicable",
+      },
+      materialRate: 700,
+      labourRate: 12,
+      otherCost: 30,
+    },
+    {
+      name: "Materials and other cost",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "components",
+      componentApplicability: {
+        materialRate: "applicable",
+        labourRate: "not_applicable",
+        otherCost: "applicable",
+      },
+      materialRate: 10,
+      labourRate: 500,
+      otherCost: 3,
+    },
+    {
+      name: "Manual rate",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: 40,
+    },
+    {
+      id: "legacy-row",
+      name: "Unresolved legacy rate",
+      qty: 2,
+      unit: "item",
+      rate: 9,
+    },
+  ];
+  const result = calculateBoqTotals(items);
+
+  assert.deepEqual(
+    result.items.map((item) => item.pricingStatus),
+    ["complete", "complete", "complete", "complete", "complete", "provisional"]
+  );
+  assert.deepEqual(
+    result.items.slice(0, 5).map((item) => item.baseRate),
+    [30, 8, 12, 13, 40]
+  );
+  assert.equal(result.confirmedGrandTotal, null);
+  assert.equal(result.provisionalSubtotal, 179);
+  assert.deepEqual(result.outstandingItems, [
+    {
+      index: 5,
+      id: "legacy-row",
+      name: "Unresolved legacy rate",
+      classification: "provisional",
+    },
+  ]);
+});
+
+test("preserves a legacy rate when its basis is explicitly clarified", () => {
+  const legacy = calculateBoqTotals([
+    {
+      name: "Legacy item",
+      qty: 2,
+      unit: "item",
+      rate: 100,
+      materialRate: 20,
+      labourRate: 5,
+      otherCost: 0,
+    },
+  ]).items[0];
+  const clarifiedComponents = calculateBoqTotals([
+    {
+      ...legacy,
+      manualRate: legacy.rate,
+      pricingBasis: "components",
+      componentApplicability: { ...allApplicable },
+    },
+  ]).items[0];
+  const clarifiedManual = calculateBoqTotals([
+    { ...clarifiedComponents, pricingBasis: "manual" },
+  ]).items[0];
+
+  assert.equal(legacy.pricingStatus, "provisional");
+  assert.equal(clarifiedComponents.pricingStatus, "complete");
+  assert.equal(clarifiedComponents.manualRate, 100);
+  assert.equal(clarifiedComponents.baseRate, 25);
+  assert.equal(clarifiedManual.manualRate, 100);
+  assert.equal(clarifiedManual.baseRate, 100);
+});
+
+test("classifies absent required values as incomplete and supplied invalid values as invalid", () => {
+  const base = {
+    name: "Validation item",
+    qty: 1,
+    unit: "item",
+    pricingBasis: "components",
+    componentApplicability: {
+      materialRate: "applicable",
+      labourRate: "not_applicable",
+      otherCost: "not_applicable",
+    },
+  };
+
+  assert.equal(calculateBoqItem(base).pricingStatus, "incomplete");
+  for (const value of [null, -1, "abc", NaN, Infinity]) {
+    assert.equal(
+      calculateBoqItem({ ...base, materialRate: value }).pricingStatus,
+      "invalid"
+    );
+    assert.equal(
+      validateBoqItem({ ...base, materialRate: value }).classification,
+      "invalid"
+    );
+  }
+  assert.equal(
+    calculateBoqItem({ ...base, materialRate: "" }).pricingStatus,
+    "incomplete"
+  );
+});
+
+test("keeps legacy candidates and ambiguous rows provisional without choosing a basis", () => {
+  const legacy = {
+    name: "Legacy rate",
+    qty: 2,
+    unit: "item",
+    rate: 100,
+    marginPercent: 10,
+  };
+  const candidate = calculateBoqTotals([legacy]).items[0];
+  const resumed = calculateBoqTotals([candidate]).items[0];
+
+  assert.equal(candidate.pricingStatus, "provisional");
+  assert.equal(candidate.pricingBasisCandidate, "manual");
+  assert.equal(candidate.pricingBasis, undefined);
+  assert.equal(candidate.rate, 100);
+  assert.ok(Math.abs(candidate.provisionalRate - 111.11111111111111) < 1e-10);
+  assert.equal(resumed.rate, 100);
+  assert.equal(resumed.provisionalRate, candidate.provisionalRate);
+
+  const ambiguous = {
+    name: "Mixed legacy row",
+    qty: 2,
+    unit: "item",
+    rate: 100,
+    materialRate: 40,
+    otherCost: 20,
+  };
+  const ambiguousSnapshot = { ...ambiguous };
+  const unresolved = calculateBoqTotals([ambiguous]).items[0];
+  assert.deepEqual(ambiguous, ambiguousSnapshot);
+  assert.equal(unresolved.pricingStatus, "provisional");
+  assert.equal(unresolved.pricingBasis, undefined);
+  assert.equal(unresolved.rate, 100);
+  assert.equal(unresolved.materialRate, 40);
+  assert.equal(unresolved.otherCost, 20);
+  assert.equal(unresolved.provisionalTotal, undefined);
+});
+
+test("returns the margin-adjusted legacy rate as an explicitly provisional candidate", () => {
+  const legacy = {
+    name: "Legacy rate",
+    qty: 2,
+    unit: "item",
+    rate: 100,
+    marginPercent: 10,
+  };
+  const pricing = calculateBoqPricing(legacy);
+
+  assert.equal(legacy.rate, 100);
+  assert.deepEqual(pricing, {
+    baseRate: 100,
+    marginAmount: 11.11111111111111,
+    rate: 111.11111111111111,
+    classification: "provisional",
+  });
+  assert.equal(calculateBoqItem(legacy).rate, 100);
+  assert.equal(calculateBoqItem(legacy).provisionalRate, pricing.rate);
+});
+
+test("switching basis preserves stored values and does not compound margin", () => {
+  const manual = {
+    name: "Switchable",
+    qty: 4,
+    unit: "item",
+    pricingBasis: "manual",
+    manualRate: 50,
+    materialRate: 10,
+    labourRate: 5,
+    otherCost: 0,
+    componentApplicability: { ...allApplicable },
+    marginPercent: 20,
+  };
+  const manualResult = calculateBoqTotals([manual]).items[0];
+  const componentResult = calculateBoqTotals([
+    { ...manualResult, pricingBasis: "components" },
+  ]).items[0];
+  const restoredManual = calculateBoqTotals([
+    { ...componentResult, pricingBasis: "manual" },
+  ]).items[0];
+
+  assert.equal(manualResult.rate, 62.5);
+  assert.equal(componentResult.manualRate, 50);
+  assert.equal(componentResult.baseRate, 15);
+  assert.equal(componentResult.rate, 18.75);
+  assert.equal(restoredManual.manualRate, 50);
+  assert.equal(restoredManual.rate, 62.5);
+  assert.equal(restoredManual.materialRate, 10);
+
+  const componentOnly = calculateBoqTotals([
+    {
+      name: "Component-only",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "components",
+      componentApplicability: { ...allApplicable },
+      materialRate: 10,
+      labourRate: 5,
+      otherCost: 0,
+    },
+  ]).items[0];
+  const switchedWithoutManualInput = calculateBoqTotals([
+    { ...componentOnly, pricingBasis: "manual" },
+  ]).items[0];
+  assert.equal(switchedWithoutManualInput.pricingStatus, "incomplete");
+  assert.equal(switchedWithoutManualInput.rate, undefined);
+  assert.equal(switchedWithoutManualInput.manualRate, undefined);
+});
+
+test("validates margin boundaries and guards margin overflow", () => {
+  const item = {
+    name: "Margin item",
+    qty: 1,
+    unit: "item",
+    pricingBasis: "manual",
+    manualRate: 100,
+  };
+
+  assert.equal(
+    calculateBoqTotals([{ ...item, marginPercent: 0 }]).items[0].rate,
+    100
+  );
+  assert.equal(
+    calculateBoqTotals([{ ...item, marginPercent: 99 }]).items[0].rate,
+    10000
+  );
+  for (const marginPercent of [-1, 100, null, "abc", Infinity]) {
+    assert.equal(
+      calculateBoqTotals([{ ...item, marginPercent }]).items[0].pricingStatus,
+      "invalid"
+    );
+  }
+  assert.equal(
+    calculateBoqTotals([
+      { ...item, manualRate: 1e308, marginPercent: 99 },
+    ]).items[0].pricingStatus,
+    "invalid"
+  );
+});
+
+test("distinguishes missing, invalid, and zero quantities", () => {
+  const item = {
+    name: "Quantity item",
+    unit: "item",
+    pricingBasis: "manual",
+    manualRate: 25,
+  };
+
+  assert.equal(calculateBoqItem(item).pricingStatus, "incomplete");
+  assert.equal(calculateBoqItem({ ...item, qty: -1 }).pricingStatus, "invalid");
+  assert.equal(calculateBoqItem({ ...item, qty: null }).pricingStatus, "invalid");
+  const zero = calculateBoqTotals([{ ...item, qty: 0 }]);
+  assert.equal(zero.items[0].pricingStatus, "complete");
+  assert.equal(zero.items[0].total, 0);
+  assert.equal(zero.confirmedGrandTotal, 0);
+});
+
+test("distinguishes missing, invalid, and zero manual rates", () => {
+  const item = {
+    name: "Manual rate item",
+    qty: 1,
+    unit: "item",
+    pricingBasis: "manual",
+  };
+
+  assert.equal(calculateBoqItem(item).pricingStatus, "incomplete");
+  assert.equal(
+    calculateBoqItem({ ...item, manualRate: "" }).pricingStatus,
+    "incomplete"
+  );
+  assert.equal(
+    calculateBoqItem({ ...item, manualRate: 0 }).pricingStatus,
+    "complete"
+  );
+  for (const manualRate of [null, -1, "abc", NaN, Infinity]) {
+    assert.equal(
+      calculateBoqItem({ ...item, manualRate }).pricingStatus,
+      "invalid"
+    );
+  }
+});
+
+test("preserves authoritative pricing fields through JSON save and recalculation", () => {
+  const initial = {
+    id: "item-1",
+    name: "Manual and component values",
+    qty: "2",
+    unit: "item",
+    pricingBasis: "manual",
+    manualRate: "25",
+    materialRate: "10",
+    labourRate: "4",
+    otherCost: "1",
+    componentApplicability: {
+      materialRate: "applicable",
+      labourRate: "not_applicable",
+      otherCost: "unresolved",
+    },
+    marginPercent: "10",
+    customMetadata: { source: "user" },
+  };
+  const calculated = calculateBoqTotals([initial]).items[0];
+  const resumed = calculateBoqTotals(
+    JSON.parse(JSON.stringify([calculated]))
+  ).items[0];
+
+  assert.equal(resumed.pricingBasis, "manual");
+  assert.equal(resumed.manualRate, "25");
+  assert.deepEqual(resumed.componentApplicability, initial.componentApplicability);
+  assert.deepEqual(resumed.customMetadata, initial.customMetadata);
+  assert.equal(resumed.rate, calculated.rate);
+  assert.equal(resumed.total, calculated.total);
+});
+
+test("reports confirmed totals only for complete BOQs and provisional known subtotals otherwise", () => {
+  const complete = calculateBoqTotals([
+    {
+      name: "Complete row",
+      qty: 2,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: 10,
+    },
+  ]);
+  assert.equal(complete.confirmedGrandTotal, 20);
+  assert.equal(complete.provisionalSubtotal, null);
+
+  const partial = calculateBoqTotals([
+    ...complete.items,
+    {
+      name: "",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: "",
+    },
+  ]);
+  assert.equal(partial.confirmedGrandTotal, null);
+  assert.equal(partial.provisionalSubtotal, 20);
+  assert.deepEqual(partial.outstandingItems, [
+    { index: 1, name: "", classification: "incomplete" },
+  ]);
+
+  const invalid = calculateBoqTotals([
+    ...complete.items,
+    {
+      id: "invalid-row",
+      name: "Invalid row",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: -1,
+    },
+  ]);
+  assert.equal(invalid.confirmedGrandTotal, null);
+  assert.equal(invalid.classification, "invalid");
+  assert.equal(invalid.outstandingItems[0].id, "invalid-row");
+});
+
+test("does not confirm totals for priced rows missing required descriptions", () => {
+  const result = calculateBoqTotals([
+    {
+      name: "",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: 25,
+    },
+  ]);
+
+  assert.equal(result.classification, "incomplete");
+  assert.equal(result.confirmedGrandTotal, null);
+  assert.equal(result.provisionalSubtotal, 25);
+  assert.equal(result.items[0].pricingStatus, "incomplete");
+});
+
+test("guards component, line-total, and grand-total overflow", () => {
+  const componentOverflow = calculateBoqTotals([
+    {
+      name: "Overflow components",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "components",
+      componentApplicability: { ...allApplicable },
+      materialRate: 1e308,
+      labourRate: 1e308,
+      otherCost: 0,
+    },
+  ]);
+  assert.equal(componentOverflow.items[0].pricingStatus, "invalid");
+  assert.equal(componentOverflow.confirmedGrandTotal, null);
+  assert.equal(componentOverflow.items[0].total, undefined);
+
+  const lineOverflow = calculateBoqTotals([
+    {
+      name: "Overflow line",
+      qty: 1e308,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: 1e308,
+    },
+  ]);
+  assert.equal(lineOverflow.items[0].pricingStatus, "invalid");
+  assert.equal(lineOverflow.items[0].total, undefined);
+
+  const grandOverflow = calculateBoqTotals([
+    {
+      name: "Large row 1",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: 1e308,
+    },
+    {
+      name: "Large row 2",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: 1e308,
+    },
+  ]);
+  assert.equal(grandOverflow.arithmeticValid, false);
+  assert.equal(grandOverflow.arithmeticError, "grand-total-overflow");
+  assert.equal(grandOverflow.grandTotal, null);
+  assert.equal(grandOverflow.confirmedGrandTotal, null);
+});
+
+test("collection validation rejects overflow across individually complete rows", () => {
+  const items = [
+    {
+      name: "Large row 1",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: 1e308,
+    },
+    {
+      name: "Large row 2",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: 1e308,
+    },
+  ];
+  const totals = calculateBoqTotals(items);
+  const validation = validateBoqItems(items);
+
+  assert.deepEqual(
+    totals.items.map((item) => item.pricingStatus),
+    ["complete", "complete"]
+  );
+  assert.equal(totals.arithmeticValid, false);
+  assert.equal(totals.grandTotal, null);
+  assert.equal(totals.confirmedGrandTotal, null);
+  assert.equal(validation.valid, false);
+  assert.equal(validation.classification, "invalid");
+  assert.ok(validation.errors.includes("items produce an arithmetic overflow"));
+});
+
+test("aligns pricing-request status and item collection validation with classification", () => {
+  const request = pricingRequestToBoqItem(
+    buildPricingRequest({ description: "Request", quantity: 2, unit: "item" })
+  );
+  const incomplete = {
+    ...withComponentBasis(request),
+    materialRate: 10,
+  };
+  const complete = {
+    ...withComponentBasis(request),
+    materialRate: 10,
+    labourRate: 2,
+    otherCost: 0,
+  };
+  const invalid = { ...complete, qty: -2 };
+
+  assert.equal(getPricingRequestStatus(request), "Clarification Required");
+  assert.equal(getPricingRequestStatus(incomplete), "Pricing In Progress");
+  assert.equal(getPricingRequestStatus(complete), "Priced");
+  assert.equal(getPricingRequestStatus(invalid), "Invalid Pricing");
+  assert.equal(validateBoqItem(incomplete).classification, "incomplete");
+  assert.equal(validateBoqItems([complete]).valid, true);
+  assert.equal(validateBoqItems([complete, incomplete]).classification, "incomplete");
+  assert.equal(validateBoqItems([]).classification, "incomplete");
+});
+
+test("classifies malformed items consistently across pricing entry points", () => {
+  for (const item of [null, [], "not an item", 42, undefined]) {
+    assert.equal(calculateBoqItem(item).pricingStatus, "invalid");
+    assert.equal(classifyBoqItem(item), "invalid");
+    assert.equal(validateBoqItem(item).classification, "invalid");
+    assert.equal(validateBoqItems([item]).classification, "invalid");
+    assert.equal(getPricingRequestStatus(item), "Invalid Pricing");
+  }
+
+  const sparseItems = new Array(1);
+  assert.equal(calculateBoqTotals(sparseItems).classification, "invalid");
+  assert.equal(validateBoqItems(sparseItems).classification, "invalid");
+
+  const validNonRequest = {
+    name: "Manual item",
+    qty: 1,
+    unit: "item",
+    pricingBasis: "manual",
+    manualRate: 5,
+  };
+  assert.equal(classifyBoqItem(validNonRequest), "complete");
+  assert.equal(validateBoqItem(validNonRequest).classification, "complete");
+  assert.equal(getPricingRequestStatus(validNonRequest), null);
+});
+
+test("builds export rows safely for incomplete pricing and labels provisional totals", () => {
+  const exportData = buildBoqExportData([
+    {
+      name: "Priced row",
+      qty: 2,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: 10,
+    },
+    {
+      name: "Incomplete row",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: "",
+    },
+  ], "R");
+
+  assert.equal(exportData.summaryLabel, "Provisional subtotal");
+  assert.equal(exportData.summaryValue, "R20.00");
+  assert.equal(exportData.spreadsheetRows[1][5], "Not available");
+  assert.deepEqual(
+    exportData.outstandingItems.map(({ name, classification }) => ({
+      name,
+      classification,
+    })),
+    [{ name: "Incomplete row", classification: "incomplete" }]
+  );
+});
+
+test("export output never presents invalid pricing as confirmed or zero", () => {
+  const exportData = buildBoqExportData([
+    {
+      name: "Invalid row",
+      qty: 2,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: -1,
+    },
+  ], "R");
+
+  assert.equal(exportData.summaryLabel, "Total unavailable — invalid pricing");
+  assert.equal(exportData.summaryValue, "Not available");
+  assert.equal(exportData.rows[0][4], "Not available");
+  assert.equal(exportData.rows[0][5], "Not available");
+  assert.equal(exportData.spreadsheetRows[0][4], "Not available");
+});
+
+test("export output withholds totals on arithmetic overflow", () => {
+  const exportData = buildBoqExportData([
+    {
+      name: "Large row 1",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: 1e308,
+    },
+    {
+      name: "Large row 2",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: 1e308,
+    },
+  ], "R");
+
+  assert.equal(exportData.summaryLabel, "Total unavailable — arithmetic overflow");
+  assert.equal(exportData.summaryValue, "Not available");
+  assert.equal(exportData.outstandingItems.length, 2);
+  assert.ok(
+    exportData.outstandingItems.every(
+      ({ classification }) => classification === "arithmetic overflow"
+    )
+  );
+});
+
+test("saved-project summaries distinguish confirmed, provisional, and legacy totals", () => {
+  const complete = buildSavedProjectSummary({
+    grandTotal: 999,
+    boq: [{
+      name: "Complete row",
+      qty: 2,
+      unit: "item",
+      pricingBasis: "manual",
+      manualRate: 10,
+    }],
+  });
+  const provisional = buildSavedProjectSummary({
+    grandTotal: 999,
+    boq: [
+      {
+        name: "Complete row",
+        qty: 2,
+        unit: "item",
+        pricingBasis: "manual",
+        manualRate: 10,
+      },
+      {
+        name: "Legacy row",
+        qty: 1,
+        unit: "item",
+        rate: 4,
+      },
+    ],
+  });
+  const legacy = buildSavedProjectSummary({ grandTotal: 0 });
+  const missing = buildSavedProjectSummary({});
+
+  assert.deepEqual(complete, {
+    label: "Confirmed grand total",
+    amount: 20,
+  });
+  assert.deepEqual(provisional, {
+    label: "Provisional subtotal",
+    amount: 24,
+  });
+  assert.deepEqual(legacy, {
+    label: "Saved total (status unknown)",
+    amount: 0,
+  });
+  assert.deepEqual(missing, {
+    label: "Saved total unavailable",
+    amount: null,
+  });
 });

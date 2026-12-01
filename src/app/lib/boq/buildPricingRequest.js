@@ -1,3 +1,6 @@
+import { classifyBoqItem } from "./calculateBoqTotals.js";
+import { createBoqItem, normalizeBoqItem } from "./boqItemContract.js";
+
 function normalizeText(value) {
   return typeof value === "string" ? value.trim() : value;
 }
@@ -19,16 +22,19 @@ function copyDefinedValues(value) {
  * @returns {Object}
  */
 export function buildPricingRequest(input = {}) {
+  const item = input.item ? normalizeBoqItem(input.item) : null;
   const request = {
-    description: normalizeText(input.description ?? ""),
+    description: normalizeText(item?.name ?? input.description ?? ""),
   };
 
-  if (input.quantity !== undefined && input.quantity !== "") {
-    request.quantity = input.quantity;
+  const quantity = item?.qty ?? input.quantity;
+  if (quantity !== undefined && quantity !== "") {
+    request.quantity = quantity;
   }
 
-  if (input.unit !== undefined && input.unit !== "") {
-    request.unit = normalizeText(input.unit);
+  const unit = item?.unit ?? input.unit;
+  if (unit !== undefined && unit !== "") {
+    request.unit = normalizeText(unit);
   }
 
   const projectContext = copyDefinedValues(input.projectContext);
@@ -55,48 +61,55 @@ export function buildPricingRequest(input = {}) {
 export function pricingRequestToBoqItem(request = {}) {
   const item = {
     name: request.description ?? "",
-    pricingRequest: { ...request },
+    pricingRequest: true,
+    pricingBasis: "unresolved",
   };
-
   if (request.quantity !== undefined && request.quantity !== "") {
     item.qty = request.quantity;
   }
-
   if (request.unit !== undefined && request.unit !== "") {
     item.unit = request.unit;
   }
-
   Object.assign(item, copyDefinedValues(request.pricingInputs));
-  return item;
+  return createBoqItem(item);
+}
+
+export function isPricingRequest(item) {
+  return Boolean(item?.pricingRequest);
+}
+
+export function getPricingRequest(item, projectContext = {}) {
+  if (!isPricingRequest(item)) return null;
+  return buildPricingRequest({ item, projectContext });
 }
 
 /**
  * Derive the request lifecycle from the canonical BOQ item state.
  *
  * @param {Object} item
- * @returns {"Requested"|"Pricing Required"|"Priced"|null}
+ * @returns {"Pricing Required"|"Pricing In Progress"|"Priced"|"Clarification Required"|"Invalid Pricing"|null}
  */
-export function getPricingRequestStatus(item = {}) {
-  if (!item.pricingRequest) {
+export function getPricingRequestStatus(item) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) {
+    return "Invalid Pricing";
+  }
+
+  if (!isPricingRequest(item)) {
     return null;
   }
 
-  const costFields = ["materialRate", "labourRate", "otherCost"];
-  const hasPricingInput = costFields.some(
-    (field) => item[field] !== undefined && item[field] !== ""
-  );
+  const classification = classifyBoqItem(item);
+  if (classification === "complete") return "Priced";
+  if (classification === "provisional") return "Clarification Required";
+  if (classification === "invalid") return "Invalid Pricing";
 
-  if (!hasPricingInput) {
-    return "Pricing Required";
-  }
-
-  const hasCompleteCostBreakdown = costFields.every(
-    (field) => item[field] !== undefined && item[field] !== ""
-  );
-
-  return item.rate !== undefined && hasCompleteCostBreakdown
-    ? "Priced"
-    : "Pricing In Progress";
+  const hasPricingInput = [
+    "manualRate",
+    "materialRate",
+    "labourRate",
+    "otherCost",
+  ].some((field) => item[field] !== undefined && item[field] !== "");
+  return hasPricingInput ? "Pricing In Progress" : "Pricing Required";
 }
 
 /**
@@ -107,7 +120,7 @@ export function getPricingRequestStatus(item = {}) {
  */
 export function summarizePricingRequests(items = []) {
   const requests = Array.isArray(items)
-    ? items.filter((item) => item && item.pricingRequest)
+    ? items.filter(isPricingRequest)
     : [];
   const completed = requests.filter(
     (item) => getPricingRequestStatus(item) === "Priced"

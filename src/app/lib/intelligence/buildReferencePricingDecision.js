@@ -6,6 +6,10 @@ function requestCompleteness(context = {}) {
   const missingFields = [];
   if (!context.request?.description) missingFields.push("Description");
   if (!context.request?.unit) missingFields.push("Unit");
+  if (!context.request?.specification) missingFields.push("Specification");
+  if (!context.request?.currency) missingFields.push("Currency");
+  if (!context.request?.pricingDate) missingFields.push("Pricing Date");
+  if (!context.location) missingFields.push("Location");
   return {
     status: missingFields.length === 0 ? "Complete" : "Incomplete",
     missingFields,
@@ -19,7 +23,13 @@ function locationState(value) {
   return "Unknown";
 }
 
-function actionFor({ status, freshness, locationRelevance, requestStatus }) {
+function actionFor({
+  status,
+  freshness,
+  locationRelevance,
+  requestStatus,
+  referenceContextIssue,
+}) {
   if (status === "No Evidence") {
     return { code: "SEEK_MORE_REFERENCES", label: "Obtain a trusted reference before comparing this item." };
   }
@@ -30,7 +40,10 @@ function actionFor({ status, freshness, locationRelevance, requestStatus }) {
     return { code: "CHECK_LOCATION", label: "Check the project and reference locations before relying on this evidence." };
   }
   if (requestStatus === "Incomplete") {
-    return { code: "CHECK_SCOPE", label: "Complete the request scope and unit before relying on this indication." };
+    return { code: "CHECK_RATE_CONTEXT", label: "Complete the item specification, pricing date, currency, and project location before relying on this indication." };
+  }
+  if (referenceContextIssue) {
+    return { code: "CHECK_RATE_CONTEXT", label: "Reconcile the reference currency, specification, and effective date before relying on this indication." };
   }
   if (freshness === "Unknown" || freshness === "Stale") {
     return { code: "CHECK_FRESHNESS", label: "Check the reference date and its suitability before entering the BOQ price." };
@@ -49,12 +62,21 @@ function buildExplanation({ status, assessment, requestStatus, locationRelevance
     ? `Matched fields: ${assessment.matchedFields.join(", ")}.`
     : "No contextual fields matched beyond the required unit.";
   const support = `${assessment.candidateCount} reference${assessment.candidateCount === 1 ? "" : "s"} and ${assessment.independentSourceCount} independent source${assessment.independentSourceCount === 1 ? "" : "s"} are available.`;
-  const range = assessment.rateRepresentation?.type === "conflicting_references"
+  const representationType = assessment.rateRepresentation?.type;
+  const range = representationType === "conflicting_references"
     ? "The observed reference intervals conflict and have no supported overlap."
-    : assessment.rateRepresentation?.type === "derived_range"
+    : representationType === "derived_range"
       ? "The displayed range is the mathematical overlap of the available reference intervals."
-      : "A single reference rate is available from the record.";
-  const completeness = requestStatus === "Incomplete" ? "The request is incomplete." : "The request contains the required description and unit.";
+      : representationType?.startsWith("incompatible_")
+        ? "Reference values are not combined because their commercial contexts differ."
+        : representationType === "unqualified_references"
+          ? "Reference values are not combined because currency or specification context is missing."
+          : representationType === "single_reference_range"
+            ? "One source supplied a rate range; it has not been combined with other evidence."
+            : "A single reference rate is available from the record.";
+  const completeness = requestStatus === "Incomplete"
+    ? "The item and commercial context are incomplete."
+    : "The item and commercial context contain the required fields.";
   return `${status}: ${matched} ${support} ${range} Freshness: ${assessment.freshness}. Location relevance: ${locationRelevance}. ${completeness}`;
 }
 
@@ -72,13 +94,34 @@ export function buildReferencePricingDecision({ context = {}, assessment } = {})
   const request = requestCompleteness(context);
   const locationRelevance = locationState(evidence.locationRelevance);
   const hasConflict = evidence.rateRepresentation?.type === "conflicting_references";
+  const referenceContextMismatch =
+    evidence.rateRepresentation?.type?.startsWith("incompatible_") ||
+    evidence.candidates?.some(({ currencyRelevance, specificationRelevance, pricingDateRelevance }) =>
+      currencyRelevance === "Mismatch" ||
+      specificationRelevance === "Mismatch" ||
+      pricingDateRelevance === "After requested pricing date"
+    );
+  const referenceContextIncomplete =
+    evidence.rateRepresentation?.type === "unqualified_references" ||
+    evidence.candidates?.some(({ currencyRelevance, specificationRelevance, pricingDateRelevance }) =>
+      currencyRelevance === "Missing" ||
+      specificationRelevance === "Missing" ||
+      pricingDateRelevance === "Unknown"
+    ) ||
+    evidence.candidates?.some(({ locationRelevance }) =>
+      locationRelevance === "Unknown"
+    );
   const status = evidence.candidateCount === 0
     ? "No Evidence"
     : hasConflict
       ? "Reference Conflict"
-      : locationRelevance === "Mismatch" || evidence.freshness === "Stale"
+      : locationRelevance === "Mismatch" ||
+          evidence.freshness === "Stale" ||
+          referenceContextMismatch
         ? "Manual Review Required"
-        : request.status === "Incomplete" || evidence.status === "Weak Reference"
+        : request.status === "Incomplete" ||
+            evidence.status === "Weak Reference" ||
+            referenceContextIncomplete
           ? "Evidence Insufficient"
           : evidence.status === "Strong Reference"
             ? "Reference Supported"
@@ -92,6 +135,8 @@ export function buildReferencePricingDecision({ context = {}, assessment } = {})
     freshness: evidence.freshness,
     locationRelevance,
     requestStatus: request.status,
+    referenceContextIssue:
+      referenceContextMismatch || referenceContextIncomplete,
   });
 
   return {

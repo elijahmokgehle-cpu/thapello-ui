@@ -1,5 +1,7 @@
 "use client";
 
+import { buildSavedProjectSummary } from "../lib/boq/buildSavedProjectSummary";
+
 export default function SavedProjectsList({ projects, openProject }) {
   return (
     <div className="saved-projects-list">
@@ -11,13 +13,24 @@ export default function SavedProjectsList({ projects, openProject }) {
         </div>
       ) : (
         <div className="saved-projects-list__grid">
-          {projects.map((project) => (
-            <article className="saved-project-card" key={project.id}>
-              <h3>{project.projectName}</h3>
-              <div className="saved-project-card__meta"><span>{project.area || "Area not set"}</span><span>{project.location || "Location not set"}</span></div>
-              <div className="saved-project-card__footer"><strong>{project.currency || "R"}{Number(project.grandTotal || 0).toFixed(2)}</strong><button className="button-quiet" onClick={() => openProject(project)}>Open project <span aria-hidden="true">→</span></button></div>
-            </article>
-          ))}
+          {projects.map((project) => {
+            const summary = buildSavedProjectSummary(project);
+            return (
+              <article className="saved-project-card" key={project.id}>
+                <h3>{project.projectName}</h3>
+                <div className="saved-project-card__meta"><span>{project.area || "Area not set"}</span><span>{project.location || "Location not set"}</span></div>
+                <div className="saved-project-card__footer">
+                  <strong>
+                    {summary.label}:{" "}
+                    {summary.amount === null
+                      ? "Not available"
+                      : `${project.currency || "R"}${summary.amount.toFixed(2)}`}
+                  </strong>
+                  <button className="button-quiet" onClick={() => openProject(project)}>Open project <span aria-hidden="true">→</span></button>
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
     </div>

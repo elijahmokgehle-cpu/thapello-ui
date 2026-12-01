@@ -7,6 +7,7 @@ import {
   loginWithEmail,
   registerWithEmail,
 } from "../lib/auth";
+import ThemeToggle from "../components/ThemeToggle";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -42,30 +43,43 @@ export default function LoginPage() {
   };
 
   return (
-    <div style={{ padding: 40 }}>
-      <h1>Thapello AI Login</h1>
+    <main className="login-page">
+      <section className="login-card" aria-labelledby="login-title">
+        <div className="login-brand">
+          <span className="brand-mark">TH</span>
+          <span>Cost intelligence workspace</span>
+          <ThemeToggle />
+        </div>
+        <div className="section-kicker">Secure workspace access</div>
+        <h1 id="login-title">Thapello sign in</h1>
 
-      <input
-        placeholder="Email"
-        value={email}
-        onChange={(e) => setEmail(e.target.value)}
-        style={{ display: "block", marginBottom: 10 }}
-      />
+        <input
+          className="login-input"
+          type="email"
+          autoComplete="email"
+          placeholder="Email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+        />
 
-      <input
-        placeholder="Password"
-        type="password"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        style={{ display: "block", marginBottom: 10 }}
-      />
+        <input
+          className="login-input"
+          placeholder="Password"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
 
-      <button onClick={handleEmailLogin}>Login</button>
-      <button onClick={handleRegister}>Register</button>
+        <div className="login-actions">
+          <button className="button-primary" onClick={handleEmailLogin}>Sign in</button>
+          <button className="button-secondary" onClick={handleRegister}>Register</button>
+        </div>
 
-      <hr />
+        <div className="login-divider"><span>or continue with</span></div>
 
-      <button onClick={handleGoogle}>Sign in with Google</button>
-    </div>
+        <button className="login-google" onClick={handleGoogle}>Sign in with Google</button>
+      </section>
+    </main>
   );
 }

@@ -1,9 +1,4 @@
-import { buildGenerationContext } from "../../lib/boq/buildGenerationContext.js";
-import { buildBoqDocument } from "../../lib/boq/buildBoqDocument.js";
-import { validateBoqItems } from "../../lib/boq/boqItemContract.js";
-import { calculateBoqTotals } from "../../lib/boq/calculateBoqTotals.js";
-import { generateBoqItems } from "../../lib/boq/generateBoqItems.js";
-import { selectBoqStructure } from "../../lib/boq/selectBoqStructure.js";
+import { processQsTask } from "../../lib/intelligence/qsTaskEngine.js";
 
 const PROFILE_FIELDS = [
   "projectType",
@@ -21,6 +16,12 @@ function invalidProfileFields(body) {
 export async function POST(request) {
   try {
     const body = await request.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return new Response(
+        JSON.stringify({ error: "Generation request must be an object" }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
     const invalidFields = invalidProfileFields(body);
 
     if (invalidFields.length > 0) {
@@ -33,40 +34,68 @@ export async function POST(request) {
       );
     }
 
-    const generationContext = buildGenerationContext(body);
-    const selectedStructure = selectBoqStructure(generationContext);
-    const generatedItems = generateBoqItems({
-      ...generationContext,
-      selectedStructure,
-    });
-    const generatedItemsValidation = validateBoqItems(generatedItems);
+    if (
+      body.structureId !== undefined &&
+      typeof body.structureId !== "string"
+    ) {
+      return new Response(
+        JSON.stringify({
+          error: "Invalid BOQ structure selection",
+          fields: ["structureId"],
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
 
-    // Preserve the existing manual BOQ workflow until approved generation
-    // mappings exist.
-    const legacyItems = [
-      { name: "Concrete", qty: 10, unit: "m³", rate: 100, total: 1000 },
-      { name: "Bricks", qty: 500, unit: "pcs", rate: 2, total: 1000 },
-    ];
-    const hasValidGeneratedItems =
-      Array.isArray(generatedItems) &&
-      generatedItems.length > 0 &&
-      generatedItemsValidation.valid;
-    const { items, grandTotal } = calculateBoqTotals(
-      hasValidGeneratedItems ? generatedItems : legacyItems
-    );
-    const boqDocument = buildBoqDocument({
-      sections: selectedStructure,
-      items,
+    const engineResult = processQsTask({
+      taskId: "boq-preparation",
+      projectInformation: body,
+      structureId: body.structureId,
     });
+    const generated = engineResult.results.boqPreparation.generation;
+    if (
+      generated.status === "structure-selection-required" ||
+      generated.status === "invalid-structure"
+    ) {
+      return new Response(
+        JSON.stringify({ error: generated.message }),
+        { status: 422, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    if (generated.status === "invalid-generated-items") {
+      return new Response(
+        JSON.stringify({
+          error: "Registered BOQ item definitions failed contract validation",
+          details: generated.validation?.errors || [],
+        }),
+        { status: 500, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    const generationContext = generated.generationContext;
+    const items = generated.items;
+    const contextNotes = [];
+    if (generationContext.intelligence.missingProfileFields.length > 0) {
+      contextNotes.push(
+        `Project profile unspecified: ${generationContext.intelligence.missingProfileFields.join(", ")}.`
+      );
+    }
+    if (generationContext.missingProjectContextFields.length > 0) {
+      contextNotes.push(
+        `Project context unspecified: ${generationContext.missingProjectContextFields.join(", ")}.`
+      );
+    }
 
     return new Response(
       JSON.stringify({
         items,
-        grandTotal,
-        boqDocument,
+        grandTotal: generated.confirmedGrandTotal,
+        generationStatus: generated.status,
+        message: [generated.message, ...contextNotes].filter(Boolean).join(" "),
+        boqDocument: generated.document,
         generationContext: {
           ...generationContext,
-          selectedStructure,
         },
       }),
       { status: 200, headers: { "Content-Type": "application/json" } }

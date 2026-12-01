@@ -11,10 +11,10 @@ export default function PricingRequestForm({
 }) {
   return (
     <section className="rate-entry" aria-labelledby="rate-entry-title">
-      <div className="rate-entry__eyebrow"><span className="pulse-dot" /> Primary workflow</div>
-      <h2 id="rate-entry-title">What do you want to price?</h2>
+      <div className="rate-entry__eyebrow"><span className="pulse-dot" /> Custom scope item</div>
+      <h2 id="rate-entry-title">Add a custom item to measure and price</h2>
       <p className="rate-entry__hint">
-        Describe a construction item to begin a controlled pricing review.
+        Enter the item once. Its description, known quantity and unit become the BOQ row inputs.
       </p>
       <form
         className="rate-entry__form"
@@ -34,6 +34,7 @@ export default function PricingRequestForm({
           <input
             type="number"
             min="0"
+            step="any"
             aria-label="Quantity"
             placeholder="Quantity"
             value={quantity}
@@ -51,6 +52,8 @@ export default function PricingRequestForm({
             <option value="kg">kg</option>
             <option value="tons">tons</option>
             <option value="pcs">pcs</option>
+            <option value="No.">No.</option>
+            <option value="t">t</option>
             <option value="item">item</option>
           </select>
           <button type="submit">Start pricing review <span aria-hidden="true">→</span></button>

@@ -15,6 +15,9 @@ export default function ProjectDetailsForm({
   isSaving,
   loadProjects,
   resetBOQ,
+  boqStructures,
+  selectedBoqStructureId,
+  setSelectedBoqStructureId,
 }) {
   return (
     <section className="project-details-form" aria-labelledby="project-details-title">
@@ -33,8 +36,28 @@ export default function ProjectDetailsForm({
         </select></label>
       </div>
       <label>Location<input placeholder="City or project location" value={location} onChange={(e) => setLocation(e.target.value)} /></label>
+      <label>
+        BOQ structure
+        <select
+          value={selectedBoqStructureId}
+          onChange={(event) => setSelectedBoqStructureId(event.target.value)}
+        >
+          <option value="">Select BOQ structure</option>
+          {boqStructures.map((structure) => (
+            <option key={structure.id} value={structure.id}>
+              {structure.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p role="note">
+        {selectedBoqStructureId
+          ? boqStructures.find(({ id }) => id === selectedBoqStructureId)
+              ?.description || "This BOQ structure is not supported."
+          : "Choose a supported structure before generating. Selection does not change your existing BOQ."}
+      </p>
       <div className="project-details-form__actions">
-        <button className="button-primary" onClick={generateBOQ} disabled={isGenerating}>{isGenerating ? "Generating..." : "Generate BOQ"}</button>
+        <button className="button-primary" onClick={generateBOQ} disabled={isGenerating || !selectedBoqStructureId}>{isGenerating ? "Generating..." : "Generate BOQ"}</button>
         <button className="button-secondary" onClick={saveProject} disabled={isSaving}>{isSaving ? "Saving..." : "Save project"}</button>
         <button className="button-quiet" onClick={loadProjects}>Load projects</button>
         <button className="button-quiet" onClick={resetBOQ}>Reset</button>

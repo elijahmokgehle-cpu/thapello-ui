@@ -1,12 +1,32 @@
 "use client";
 
 import { useState } from "react";
-import { getPricingRequestStatus, summarizePricingRequests } from "../lib/boq/buildPricingRequest";
-import { buildRateIntelligenceContext } from "../lib/intelligence/buildRateIntelligenceContext";
-import { findApplicableBenchmarks } from "../lib/intelligence/benchmarkRates";
-import { assessReferenceRates } from "../lib/intelligence/assessReferenceRates";
-import { buildReferencePricingDecision } from "../lib/intelligence/buildReferencePricingDecision";
+import {
+  COMPONENT_APPLICABILITY,
+  RATE_COMPONENT_FIELDS,
+} from "../lib/boq/calculateBoqTotals";
+import { getMeasurementRule } from "../lib/boq/measureBoqQuantity";
+import {
+  getPricingRequest,
+  getPricingRequestStatus,
+  isPricingRequest,
+  summarizePricingRequests,
+} from "../lib/boq/buildPricingRequest";
+import { assessRateEvidence } from "../lib/intelligence/constructionIntelligence";
 import { summarizeReferenceRateIntelligence } from "../lib/intelligence/summarizeReferenceRateIntelligence";
+
+const COMPONENT_LABELS = {
+  materialRate: "Material",
+  labourRate: "Labour",
+  otherCost: "Other cost",
+};
+
+const PRICING_STATUS_LABELS = {
+  complete: "Complete",
+  incomplete: "Incomplete",
+  provisional: "Needs clarification",
+  invalid: "Invalid input",
+};
 
 export default function BOQEditor({
   boq,
@@ -16,6 +36,7 @@ export default function BOQEditor({
   currency,
   projectProfile,
   intelligenceProfile,
+  projectContext = {},
   benchmarks = [],
 }) {
   const [activePricingIndex, setActivePricingIndex] = useState(null);
@@ -24,12 +45,13 @@ export default function BOQEditor({
     boq,
     projectProfile,
     intelligenceProfile,
+    projectContext,
     benchmarks,
   });
   const requestIndexes = Array.isArray(boq)
     ? boq.reduce(
         (indexes, item, index) =>
-          item.pricingRequest ? [...indexes, index] : indexes,
+          isPricingRequest(item) ? [...indexes, index] : indexes,
         []
       )
     : [];
@@ -41,7 +63,14 @@ export default function BOQEditor({
     "kg",
     "tons",
     "pcs",
+    "No.",
+    "t",
     "item",
+  ];
+  const dimensionFields = [
+    ["length", "Length"],
+    ["width", "Width"],
+    ["depth", "Depth"],
   ];
 
   if (!boq || boq.length === 0) return null;
@@ -51,37 +80,251 @@ export default function BOQEditor({
   const activeStatus = activeItem
     ? getPricingRequestStatus(activeItem)
     : null;
-  const activeContext = activeItem
-    ? buildRateIntelligenceContext({
-        request: activeItem.pricingRequest,
+  const activeRequest = activeItem
+    ? getPricingRequest(activeItem, projectContext)
+    : null;
+  const activeRateEvidence = activeItem
+    ? assessRateEvidence({
+        request: activeRequest,
         projectProfile,
         intelligenceProfile,
+        benchmarks,
       })
     : null;
-  const benchmarkMatches = activeContext
-    ? findApplicableBenchmarks({ context: activeContext, benchmarks })
-    : [];
-  const referenceAssessment = activeContext
-    ? assessReferenceRates({ context: activeContext, benchmarks })
-    : null;
-  const referenceDecision = activeContext
-    ? buildReferencePricingDecision({
-        context: activeContext,
-        assessment: referenceAssessment,
-      })
-    : null;
-  const isDerivedRate = (item) =>
-    item.pricingRequest ||
-    ["materialRate", "labourRate", "otherCost"].some(
-      (field) => item[field] !== undefined
-    );
+  const activeContext = activeRateEvidence?.context || null;
+  const benchmarkMatches = activeRateEvidence?.benchmarkMatches || [];
+  const referenceAssessment = activeRateEvidence?.assessment || null;
+  const referenceDecision = activeRateEvidence?.decision || null;
   const formatValue = (value) =>
-    value === undefined ? "Incomplete" : `${currency}${Number(value).toFixed(2)}`;
+    value === undefined || value === null || !Number.isFinite(Number(value))
+      ? "Not available"
+      : `${currency}${Number(value).toFixed(2)}`;
+  const pricingExplanation = (item) => {
+    if (item.pricingStatus === "provisional") {
+      if (!item.pricingBasis || item.pricingBasis === "unresolved") {
+        return "Choose a pricing basis to clarify this item.";
+      }
+      const unresolvedFields = RATE_COMPONENT_FIELDS.filter(
+        (field) =>
+          item.componentApplicability?.[field] === undefined ||
+          item.componentApplicability[field] === "unresolved"
+      );
+      return unresolvedFields.length > 0
+        ? `Decide whether ${unresolvedFields.map((field) => COMPONENT_LABELS[field]).join(", ")} applies.`
+        : "Pricing needs clarification.";
+    }
+    if (item.pricingStatus === "incomplete") {
+      const missingFields = [];
+      if (typeof item.name !== "string" || item.name.trim() === "") {
+        missingFields.push("description");
+      }
+      if (item.qty === undefined || item.qty === "") missingFields.push("quantity");
+      if (!item.unit) missingFields.push("unit");
+      if (item.pricingBasis === "manual" &&
+        (item.manualRate === undefined || item.manualRate === "")) {
+        missingFields.push("manual rate");
+      }
+      if (item.pricingBasis === "components") {
+        RATE_COMPONENT_FIELDS.forEach((field) => {
+          if (
+            item.componentApplicability?.[field] === "applicable" &&
+            (item[field] === undefined || item[field] === "")
+          ) {
+            missingFields.push(`${COMPONENT_LABELS[field].toLowerCase()} rate`);
+          }
+        });
+      }
+      return missingFields.length > 0
+        ? `Required: ${missingFields.join(", ")}.`
+        : "Complete the required pricing inputs.";
+    }
+    if (item.pricingStatus === "invalid") {
+      return "Check pricing inputs, quantity, and margin for valid values.";
+    }
+    return "Pricing is complete.";
+  };
   const selectRequest = (offset) => {
     const nextPosition = activeRequestPosition + offset;
     if (nextPosition >= 0 && nextPosition < requestIndexes.length) {
       setActivePricingIndex(requestIndexes[nextPosition]);
     }
+  };
+  const updateApplicability = (index, item, field, value) => {
+    updateItem(index, "componentApplicability", {
+      ...item.componentApplicability,
+      [field]: value,
+    });
+  };
+  const renderComponentControl = (item, index, field) => {
+    const applicability = item.componentApplicability?.[field];
+    return (
+      <div>
+        {item.pricingBasis === "components" && (
+          <select
+            aria-label={`${COMPONENT_LABELS[field]} applicability for ${item.name || `item ${index + 1}`}`}
+            value={applicability ?? ""}
+            onChange={(event) =>
+              updateApplicability(index, item, field, event.target.value)
+            }
+          >
+            <option value="">Choose applicability</option>
+            {COMPONENT_APPLICABILITY.map((option) => (
+              <option key={option} value={option}>
+                {option === "not_applicable" ? "Not applicable" : option}
+              </option>
+            ))}
+          </select>
+        )}
+        <input
+          type="number"
+          min="0"
+          aria-label={`${COMPONENT_LABELS[field]} rate for ${item.name || `item ${index + 1}`}`}
+          value={item[field] ?? ""}
+          onChange={(event) => updateItem(index, field, event.target.value)}
+        />
+        {item.pricingBasis === "components" &&
+          applicability === "not_applicable" &&
+          item[field] !== undefined && (
+            <small>Stored value excluded from this basis</small>
+          )}
+        {item.pricingBasis === "manual" && (
+          <small>Inactive under manual pricing</small>
+        )}
+      </div>
+    );
+  };
+  const renderQuantityControl = (item, index) => {
+    const catalogueMeasurementMethod = item.catalogueMeasurementMethod;
+    const catalogueAllowsDimensions = !item.catalogueItemId ||
+      ["length", "area", "volume"].includes(catalogueMeasurementMethod);
+    const rule = catalogueAllowsDimensions
+      ? getMeasurementRule(item.unit)
+      : null;
+    const measurement = item.measurement || {};
+    const dimensions = measurement.dimensions || {};
+    const measurementStatus = item.measurementStatus || "incomplete";
+    const measurementErrors = item.measurementErrors || [];
+
+    return (
+      <div className="boq-measurement">
+        <select
+          aria-label={`Quantity method for ${item.name || `item ${index + 1}`}`}
+          value={item.quantitySource === "dimensions" ? "dimensions" : "manual"}
+          onChange={(event) => {
+            if (event.target.value === "dimensions") {
+              updateItem(index, {
+                quantitySource: "dimensions",
+                measurement: {
+                  ...measurement,
+                  dimensions: { ...dimensions },
+                },
+              });
+            } else {
+              updateItem(index, { quantitySource: "manual" });
+            }
+          }}
+        >
+          <option value="manual">Enter quantity</option>
+          <option value="dimensions" disabled={!rule}>
+            {rule ? `Measure ${rule.label.toLowerCase()}` : "Dimensions unavailable for unit"}
+          </option>
+        </select>
+
+        {item.quantitySource === "dimensions" ? (
+          <>
+            <div className="boq-measurement__dimensions">
+              {(rule?.dimensions || dimensionFields.map(([field]) => field)).map(
+                (field) => {
+                  const label =
+                    dimensionFields.find(([key]) => key === field)?.[1] ||
+                    field;
+                  return (
+                    <label key={field}>
+                      {label} (m)
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        aria-label={`${label} in metres for ${item.name || `item ${index + 1}`}`}
+                        value={dimensions[field] ?? ""}
+                        onChange={(event) =>
+                          updateItem(index, {
+                            measurement: {
+                              ...measurement,
+                              dimensions: {
+                                ...dimensions,
+                                [field]: event.target.value,
+                              },
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                  );
+                }
+              )}
+            </div>
+            <div
+              className={`boq-measurement__result boq-measurement__result--${measurementStatus}`}
+              role={measurementStatus === "invalid" ? "alert" : "status"}
+            >
+              {measurementStatus === "complete"
+                ? `Calculated: ${item.qty} ${item.unit}`
+                : measurementStatus === "invalid"
+                  ? measurementErrors.join(" ")
+                  : `Enter ${rule?.dimensions
+                      .filter(
+                        (field) =>
+                          dimensions[field] === undefined ||
+                          dimensions[field] === ""
+                      )
+                      .map(
+                        (field) =>
+                          dimensionFields.find(([key]) => key === field)?.[1] ||
+                          field
+                      )
+                      .join(", ")} in metres.`}
+            </div>
+            {rule && (
+              <small>
+                {rule.label} rule:{" "}
+                {rule.dimensions
+                  .map(
+                    (field) =>
+                      dimensionFields.find(([key]) => key === field)?.[1] ||
+                      field
+                  )
+                  .join(" × ")}
+                . No unit conversion.
+              </small>
+            )}
+            {!rule && (
+              <small>
+                No dimension rule supports this unit. Switch to direct quantity entry.
+              </small>
+            )}
+          </>
+        ) : (
+          <>
+            <input
+              type="number"
+              min="0"
+              step="any"
+              aria-label={`Quantity for ${item.name || `item ${index + 1}`}`}
+              value={item.qty ?? ""}
+              onChange={(event) => updateItem(index, "qty", event.target.value)}
+            />
+            <small>
+              {item.catalogueItemId
+                ? item.catalogueMeasurementEngineSupport === "not-implemented"
+                  ? `${item.catalogueMeasurementLabel}. Use a directly measured quantity; no automatic rule is implemented.`
+                  : `${item.catalogueMeasurementLabel}. Enter the measured quantity.`
+                : "Manually entered quantity"}
+            </small>
+          </>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -109,20 +352,23 @@ export default function BOQEditor({
           )}
         </div>
       )}
-      {activeItem && activeItem.pricingRequest && (
+      {activeItem && isPricingRequest(activeItem) && (
         <section className="pricing-workspace" aria-labelledby="pricing-workspace-title">
           <div className="pricing-workspace__header">
             <div>
               <div className="pricing-workspace__eyebrow">Pricing Workspace</div>
               <h2 id="pricing-workspace-title">
-                {activeItem.pricingRequest.description || activeItem.name}
+                {activeItem.name || "Unnamed item"}
               </h2>
               <p>
-                Pricing Request · {activeItem.pricingRequest.quantity ?? activeItem.qty ?? "-"} {activeItem.pricingRequest.unit || activeItem.unit || ""}
+                Pricing Request · {activeItem.qty ?? "-"} {activeItem.unit || ""}
               </p>
             </div>
             <span className={`pricing-status pricing-status--${activeStatus.toLowerCase().replaceAll(" ", "-")}`}>
               {activeStatus}
+            </span>
+            <span className="pricing-status">
+              {PRICING_STATUS_LABELS[activeItem.pricingStatus]}
             </span>
             <span className="pricing-workspace__position">Request {activeRequestPosition + 1} of {requestIndexes.length}</span>
           </div>
@@ -141,6 +387,9 @@ export default function BOQEditor({
               <div><span>Description</span><strong>{activeContext.request.description || "Unavailable"}</strong></div>
               <div><span>Quantity</span><strong>{activeContext.request.quantity ?? "Unavailable"}</strong></div>
               <div><span>Unit</span><strong>{activeContext.request.unit || "Unavailable"}</strong></div>
+              <div><span>Project</span><strong>{activeRequest.projectContext?.projectName || "Unavailable"}</strong></div>
+              <div><span>Project Area</span><strong>{activeRequest.projectContext?.area || "Unavailable"}</strong></div>
+              <div><span>Project Location</span><strong>{activeRequest.projectContext?.location || "Unavailable"}</strong></div>
               {Object.entries(activeContext.projectProfile).map(([field, value]) => (
                 <div key={field}><span>{field.replace(/([A-Z])/g, " $1")}</span><strong>{value || "Unavailable"}</strong></div>
               ))}
@@ -236,36 +485,78 @@ export default function BOQEditor({
             </p>
           </div>
 
-          <div className="pricing-workspace__section-label"><span className="section-marker section-marker--input" /> User input / manual pricing</div>
+          <div className="pricing-workspace__section-label"><span className="section-marker section-marker--input" /> Pricing inputs</div>
           <div className="pricing-workspace__inputs">
             <label>
-              Material Cost
-              <input
-                type="number"
-                min="0"
-                value={activeItem.materialRate ?? ""}
-                autoFocus
-                onChange={(event) => updateItem(activePricingIndex, "materialRate", event.target.value)}
-              />
+              Pricing basis
+              <select
+                value={activeItem.pricingBasis ?? "unresolved"}
+                onChange={(event) =>
+                  updateItem(activePricingIndex, "pricingBasis", event.target.value)
+                }
+              >
+                <option value="unresolved">Needs clarification</option>
+                <option value="manual">Manual rate</option>
+                <option value="components">Cost components</option>
+              </select>
             </label>
-            <label>
-              Labour Cost
-              <input
-                type="number"
-                min="0"
-                value={activeItem.labourRate ?? ""}
-                onChange={(event) => updateItem(activePricingIndex, "labourRate", event.target.value)}
-              />
-            </label>
-            <label>
-              Other Cost
-              <input
-                type="number"
-                min="0"
-                value={activeItem.otherCost ?? ""}
-                onChange={(event) => updateItem(activePricingIndex, "otherCost", event.target.value)}
-              />
-            </label>
+            {activeItem.pricingBasis === "manual" && (
+              <label>
+                Manual rate
+                <input
+                  type="number"
+                  min="0"
+                  value={activeItem.manualRate ?? ""}
+                  onChange={(event) =>
+                    updateItem(activePricingIndex, "manualRate", event.target.value)
+                  }
+                />
+              </label>
+            )}
+            {activeItem.pricingBasis === "unresolved" &&
+              activeItem.rate !== undefined && (
+                <p role="note">
+                  Legacy rate retained but not confirmed: {formatValue(activeItem.rate)}
+                </p>
+              )}
+            {activeItem.pricingBasis === "components" &&
+              RATE_COMPONENT_FIELDS.map((field) => (
+                <label key={field}>
+                  {COMPONENT_LABELS[field]} applicability
+                  <select
+                    value={activeItem.componentApplicability?.[field] ?? ""}
+                    onChange={(event) =>
+                      updateApplicability(
+                        activePricingIndex,
+                        activeItem,
+                        field,
+                        event.target.value
+                      )
+                    }
+                  >
+                    <option value="">Choose applicability</option>
+                    {COMPONENT_APPLICABILITY.map((option) => (
+                      <option key={option} value={option}>
+                        {option === "not_applicable" ? "Not applicable" : option}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            {activeItem.pricingBasis === "components" &&
+              RATE_COMPONENT_FIELDS.map((field) => (
+                <label key={`${field}-value`}>
+                  {COMPONENT_LABELS[field]} rate
+                  <input
+                    type="number"
+                    min="0"
+                    value={activeItem[field] ?? ""}
+                    onChange={(event) =>
+                      updateItem(activePricingIndex, field, event.target.value)
+                    }
+                  />
+                </label>
+              ))}
             <label>
               Margin %
               <input
@@ -275,42 +566,43 @@ export default function BOQEditor({
                 onChange={(event) => updateItem(activePricingIndex, "marginPercent", event.target.value)}
               />
             </label>
-            <label>
-              Quantity
-              <input
-                type="number"
-                min="0"
-                value={activeItem.qty ?? ""}
-                onChange={(event) => updateItem(activePricingIndex, "qty", event.target.value)}
-              />
-            </label>
-            <label>
-              Unit
-              <select
-                value={activeItem.unit ?? ""}
-                onChange={(event) => updateItem(activePricingIndex, "unit", event.target.value)}
-              >
-                <option value="">Select unit</option>
-                {units.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
-              </select>
-            </label>
+            <div className="pricing-workspace__scope-note">
+              Quantity and unit are managed in the BOQ row above so each item has one source of truth.
+            </div>
           </div>
 
           <div className="pricing-workspace__section-label"><span className="section-marker section-marker--output" /> Calculated output</div>
+          <p role="status">{pricingExplanation(activeItem)}</p>
           <div className="pricing-workspace__results">
             <div className="pricing-output"><span>Base Rate</span><strong>{formatValue(activeItem.baseRate)}</strong></div>
             <div className="pricing-output"><span>Margin Amount</span><strong>{formatValue(activeItem.marginAmount)}</strong></div>
-            <div className="pricing-output pricing-output--emphasis"><span>Final Rate</span><strong>{formatValue(activeItem.rate)}</strong></div>
-            <div className="pricing-output pricing-output--emphasis"><span>Total</span><strong>{activeItem.rate === undefined ? "Incomplete" : formatValue(activeItem.total)}</strong></div>
+            <div className="pricing-output pricing-output--emphasis">
+              <span>{activeItem.pricingStatus === "complete" ? "Final Rate" : "Rate candidate"}</span>
+              <strong>
+                {activeItem.pricingStatus === "complete"
+                  ? formatValue(activeItem.rate)
+                  : activeItem.provisionalRate !== undefined
+                    ? `${formatValue(activeItem.provisionalRate)} · provisional`
+                    : "Not available"}
+              </strong>
+            </div>
+            <div className="pricing-output pricing-output--emphasis">
+              <span>{activeItem.pricingStatus === "complete" ? "Line total" : "Provisional line total"}</span>
+              <strong>
+                {activeItem.pricingStatus === "complete"
+                  ? formatValue(activeItem.total)
+                  : activeItem.provisionalTotal !== undefined
+                    ? formatValue(activeItem.provisionalTotal)
+                    : "Not available"}
+              </strong>
+            </div>
           </div>
 
           <div className="pricing-workspace__footer">
             <span>
-              {activeStatus === "Priced"
+              {activeItem.pricingStatus === "complete"
                 ? "Pricing complete. Values are calculated from the inputs above."
-                : activeStatus === "Pricing In Progress"
-                  ? "Complete all cost components to finish pricing."
-                  : "Enter the cost components to begin pricing."}
+                : pricingExplanation(activeItem)}
             </span>
             <div>
               <button type="button" disabled={activeRequestPosition <= 0} onClick={() => selectRequest(-1)}>Previous</button>
@@ -323,7 +615,7 @@ export default function BOQEditor({
       <section className="boq-section" aria-labelledby="boq-title">
         <div className="section-heading">
           <div>
-            <div className="section-kicker">Cost plan</div>
+            <div className="section-kicker">03 / Build and price BOQ</div>
             <h2 id="boq-title">Bill of quantities</h2>
           </div>
           <span className="section-heading__hint">Edit inputs in place. Calculated values are read-only.</span>
@@ -335,23 +627,28 @@ export default function BOQEditor({
             <th>Item</th>
             <th>Qty</th>
             <th>Unit</th>
-            <th>Material Rate</th>
-            <th>Labour Rate</th>
+            <th>Pricing Basis</th>
+            <th>Manual Rate</th>
+            <th>Material</th>
+            <th>Labour</th>
             <th>Other Cost</th>
             <th>Base Rate</th>
             <th>Proposed Margin %</th>
             <th>Margin Amount</th>
-            <th>Selling Rate</th>
-            <th>Total</th>
+            <th>Final Rate</th>
+            <th>Line Total</th>
             <th>Action</th>
           </tr>
         </thead>
 
         <tbody>
           {boq.map((item, index) => (
-            <tr className={activePricingIndex === index ? "boq-table__row--selected" : undefined} key={index}>
+            <tr
+              className={activePricingIndex === index ? "boq-table__row--selected" : undefined}
+              key={item.id ?? index}
+            >
               <td>
-                {item.pricingRequest && (
+                {isPricingRequest(item) && (
                   <div style={{ marginBottom: "8px" }}>
                     <strong>Pricing Request</strong>
                     <span
@@ -361,26 +658,47 @@ export default function BOQEditor({
                     >
                       {getPricingRequestStatus(item)}
                     </span>
-                    <div>{item.pricingRequest.description || item.name}</div>
-                    <div>
-                      {item.pricingRequest.quantity ?? item.qty ?? "-"} {item.pricingRequest.unit || item.unit || ""}
-                    </div>
                   </div>
                 )}
                 <input
                   value={item.name}
                   onChange={(e) => updateItem(index, "name", e.target.value)}
                 />
+                {item.catalogueItemId && (
+                  <small className="boq-catalogue-provenance">
+                    Catalogue {item.catalogueItemId} · v{item.catalogueVersion} ·{" "}
+                    {item.catalogueStatus}
+                    {item.catalogueDefinitionSnapshot?.source?.locator
+                      ? ` · ${item.catalogueDefinitionSnapshot.source.locator}`
+                      : " · source page not verified"}
+                  </small>
+                )}
+                <span
+                  className={`pricing-status pricing-status--${item.pricingStatus}`}
+                  style={{
+                    backgroundColor: item.pricingStatus === "complete"
+                      ? "#dcefe1"
+                      : item.pricingStatus === "invalid"
+                        ? "#f6dddd"
+                        : item.pricingStatus === "provisional"
+                          ? "#e7e2f5"
+                          : "#f6edc9",
+                    color: item.pricingStatus === "complete"
+                      ? "#28613c"
+                      : item.pricingStatus === "invalid"
+                        ? "#8a2929"
+                        : item.pricingStatus === "provisional"
+                          ? "#514078"
+                          : "#765718",
+                  }}
+                  title={pricingExplanation(item)}
+                >
+                  {PRICING_STATUS_LABELS[item.pricingStatus] || "Invalid input"}
+                </span>
+                <small>{pricingExplanation(item)}</small>
               </td>
 
-              <td>
-                <input
-                  type="number"
-                  min="0"
-                  value={item.qty ?? ""}
-                  onChange={(e) => updateItem(index, "qty", e.target.value)}
-                />
-              </td>
+              <td>{renderQuantityControl(item, index)}</td>
 
               <td>
                 <select
@@ -397,46 +715,53 @@ export default function BOQEditor({
               </td>
 
               <td>
-                <input
-                  type="number"
-                  min="0"
-                  value={item.materialRate ?? ""}
-                  onChange={(e) =>
-                    updateItem(index, "materialRate", e.target.value)
+                <select
+                  aria-label={`Pricing basis for ${item.name || `item ${index + 1}`}`}
+                  value={item.pricingBasis ?? "unresolved"}
+                  onChange={(event) =>
+                    updateItem(index, "pricingBasis", event.target.value)
                   }
-                />
+                >
+                  <option value="unresolved">Needs clarification</option>
+                  <option value="manual">Manual rate</option>
+                  <option value="components">Cost components</option>
+                </select>
               </td>
 
               <td>
-                <input
-                  type="number"
-                  min="0"
-                  value={item.labourRate ?? ""}
-                  onChange={(e) =>
-                    updateItem(index, "labourRate", e.target.value)
-                  }
-                />
+                {item.pricingBasis === "manual" ? (
+                  <input
+                    type="number"
+                    min="0"
+                    aria-label={`Manual rate for ${item.name || `item ${index + 1}`}`}
+                    value={item.manualRate ?? ""}
+                    onChange={(event) =>
+                      updateItem(index, "manualRate", event.target.value)
+                    }
+                  />
+                ) : item.manualRate !== undefined ? (
+                  <small>Inactive: {formatValue(item.manualRate)}</small>
+                ) : item.pricingBasis !== "components" &&
+                  item.rate !== undefined ? (
+                  <small>Legacy: {formatValue(item.rate)} (unconfirmed)</small>
+                ) : (
+                  "-"
+                )}
               </td>
 
-              <td>
-                <input
-                  type="number"
-                  min="0"
-                  value={item.otherCost ?? ""}
-                  onChange={(e) =>
-                    updateItem(index, "otherCost", e.target.value)
-                  }
-                />
-              </td>
+              {RATE_COMPONENT_FIELDS.map((field) => (
+                <td key={field}>{renderComponentControl(item, index, field)}</td>
+              ))}
 
               <td>
-                {item.baseRate !== undefined && `${currency}${Number(item.baseRate).toFixed(2)}`}
-                {item.pricingRequest && (
+                {item.baseRate !== undefined
+                  ? `${item.pricingStatus === "complete" ? "" : "Candidate: "}${formatValue(item.baseRate)}`
+                  : "Not available"}
+                {isPricingRequest(item) && (
                   <button type="button" onClick={() => setActivePricingIndex(index)}>
                     {getPricingRequestStatus(item) === "Priced" ? "Review Pricing" : "Complete Pricing"}
                   </button>
                 )}
-                {item.baseRate === undefined && !item.pricingRequest && "Pricing Required"}
               </td>
 
               <td>
@@ -452,28 +777,24 @@ export default function BOQEditor({
 
               <td>
                 {item.marginAmount !== undefined
-                  ? Number(item.marginAmount).toFixed(2)
+                  ? formatValue(item.marginAmount)
                   : "-"}
               </td>
 
               <td>
-                {item.rate !== undefined ? (
-                  isDerivedRate(item) ? `${currency}${Number(item.rate).toFixed(2)}` : (
-                    <input
-                      type="number"
-                      min="0"
-                      value={item.rate}
-                      onChange={(e) => updateItem(index, "rate", e.target.value)}
-                    />
-                  )
-                ) : (
-                  "Pricing Required"
-                )}
+                {item.pricingStatus === "complete"
+                  ? formatValue(item.rate)
+                  : item.provisionalRate !== undefined
+                    ? `${formatValue(item.provisionalRate)} (provisional)`
+                    : "Not confirmed"}
               </td>
 
               <td>
-                {currency}
-                {Number(item.total || 0).toFixed(2)}
+                {item.pricingStatus === "complete"
+                  ? formatValue(item.total)
+                  : item.provisionalTotal !== undefined
+                    ? `${formatValue(item.provisionalTotal)} (provisional)`
+                    : "Not available"}
               </td>
 
               <td>

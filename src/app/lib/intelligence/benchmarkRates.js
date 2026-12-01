@@ -15,6 +15,8 @@ const MATCH_FIELDS = [
   ["labourIntensity", "intelligence.labourIntensity"],
   ["costLevel", "intelligence.costLevel"],
   ["materialProfile", "intelligence.materialProfile"],
+  ["specification", "request.specification"],
+  ["currency", "request.currency"],
 ];
 
 function copy(value) {
@@ -29,6 +31,12 @@ function copy(value) {
 
 function hasValue(value) {
   return value !== undefined && value !== null && value !== "";
+}
+
+function normalizeText(value) {
+  return typeof value === "string"
+    ? value.trim().replace(/\s+/g, " ").toLowerCase()
+    : "";
 }
 
 /**
@@ -68,9 +76,21 @@ function benchmarkValue(benchmark, field) {
 }
 
 function valuesMatch(expected, actual, field) {
+  if (field === "currency" || field === "specification") {
+    return typeof expected === "string" &&
+      typeof actual === "string" &&
+      expected.trim().replace(/\s+/g, " ").toLowerCase() ===
+        actual.trim().replace(/\s+/g, " ").toLowerCase();
+  }
   if (field !== "materialProfile") return expected === actual;
   if (!Array.isArray(expected) || !Array.isArray(actual)) return false;
   return actual.some((value) => expected.includes(value));
+}
+
+function contextualRelevance(expected, actual, field) {
+  if (!hasValue(expected) && !hasValue(actual)) return "Unknown";
+  if (!hasValue(expected) || !hasValue(actual)) return "Missing";
+  return valuesMatch(expected, actual, field) ? "Match" : "Mismatch";
 }
 
 function formatField(field) {
@@ -83,7 +103,9 @@ function getLocationMatch(contextLocation, benchmark) {
   const comparableFields = fields.filter(
     (field) => hasValue(contextLocation[field]) && hasValue(benchmark[field])
   );
-  if (comparableFields.some((field) => contextLocation[field] !== benchmark[field])) {
+  if (comparableFields.some((field) =>
+    normalizeText(contextLocation[field]) !== normalizeText(benchmark[field])
+  )) {
     return { relevance: "Mismatch", fields: [] };
   }
   if (comparableFields.length === 0) return { relevance: "Unknown", fields: [] };
@@ -100,6 +122,13 @@ function dateStatus(effectiveDate, asOfDate) {
   return ageInDays >= 0 && ageInDays <= 365 ? "Recent reference" : "Older reference";
 }
 
+function pricingDateRelevance(pricingDate, effectiveDate) {
+  if (!pricingDate || !effectiveDate) return "Unknown";
+  return effectiveDate <= pricingDate
+    ? "Not after requested pricing date"
+    : "After requested pricing date";
+}
+
 function classifyMatch(matchScore) {
   if (matchScore >= 80) return "Strong match";
   if (matchScore >= 60) return "Useful match";
@@ -110,6 +139,7 @@ function scoreBenchmark(context, benchmark, asOfDate) {
   const matchedFields = ["unit"];
   const missingFields = [];
   let matchScore = 40;
+  const fieldMatches = {};
 
   MATCH_FIELDS.forEach(([field, path], fieldIndex) => {
     const expected = field === "description"
@@ -120,11 +150,14 @@ function scoreBenchmark(context, benchmark, asOfDate) {
       if (valuesMatch(expected, actual, field)) {
         matchedFields.push(field);
         matchScore += fieldIndex < 4 ? 10 : 5;
+        fieldMatches[field] = true;
       } else {
         missingFields.push(field);
+        fieldMatches[field] = false;
       }
     } else if (hasValue(expected) || hasValue(actual)) {
       missingFields.push(field);
+      fieldMatches[field] = null;
     }
   });
 
@@ -149,6 +182,15 @@ function scoreBenchmark(context, benchmark, asOfDate) {
   }
 
   const contextualMatches = matchedFields.filter((field) => field !== "unit");
+  const requestedPricingDate = context.request?.pricingDate;
+  const dateRelevance = pricingDateRelevance(
+    requestedPricingDate,
+    benchmark.effectiveDate
+  );
+  if (dateRelevance === "After requested pricing date") {
+    missingFields.push("Pricing Date");
+    matchScore = Math.max(0, matchScore - 10);
+  }
   matchScore = Math.min(100, matchScore);
   const status = classifyMatch(matchScore);
   const explanation = contextualMatches.length > 0
@@ -167,6 +209,23 @@ function scoreBenchmark(context, benchmark, asOfDate) {
     sourceReference: benchmark.sourceReference,
     sourceVersion: benchmark.sourceVersion,
     effectiveDate: benchmark.effectiveDate,
+    pricingDateRelevance: dateRelevance,
+    currencyRelevance: contextualRelevance(
+      context.request?.currency,
+      benchmark.currency,
+      "currency"
+    ),
+    specificationRelevance: contextualRelevance(
+      context.request?.specification,
+      benchmark.specification,
+      "specification"
+    ),
+    sourceVerificationStatus:
+      benchmark.verified === true
+        ? "Claimed verified; not independently checked"
+        : "Unverified",
+    verificationDate: benchmark.verificationDate || null,
+    verificationMethod: benchmark.verificationMethod || null,
     location: {
       country: benchmark.country,
       region: benchmark.region,
@@ -199,6 +258,12 @@ function noReferenceResult() {
     sourceReference: null,
     sourceVersion: null,
     effectiveDate: null,
+    pricingDateRelevance: "Unknown",
+    currencyRelevance: "Unknown",
+    specificationRelevance: "Unknown",
+    sourceVerificationStatus: "Unverified",
+    verificationDate: null,
+    verificationMethod: null,
     location: null,
     dateStatus: "Date unavailable",
     validationState: "No valid reference",

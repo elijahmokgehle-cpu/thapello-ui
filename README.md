@@ -1,5 +1,49 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://github.com/vercel/next.js/tree/canary/packages/create-next-app).
 
+## Construction and QS intelligence
+
+The local deterministic assessment entry point is
+[`constructionIntelligence.js`](./src/app/lib/intelligence/constructionIntelligence.js).
+It composes the existing project-profile, scope-knowledge, task-information,
+document-review, and reference-rate assessments without persisting document
+contents or changing BOQ prices.
+
+Scope matches are candidates, not a complete scope; document extraction remains
+unverified until checked against its source; and quantities or rates are not
+inferred when inputs or evidence are missing. The bundled South African
+building catalogue is provisional and requires project-specific QS review.
+Trade-specific measurement methods beyond the explicitly supported dimension
+calculations remain direct-entry only. Reference rates must be supplied with
+their source and applicability context and are decision support only.
+
+The central QS task processor is `processQsTask` in
+[`qsTaskEngine.js`](./src/app/lib/intelligence/qsTaskEngine.js). Rate-analysis
+requests may include `rateRequest` and an optional `rateBuildUp`. A build-up
+must explicitly classify each cost category and supply its quantities, rates,
+units, currency, pricing date, location, specification applicability, and
+source references. It calculates only those supplied inputs; missing context,
+unresolved components, incompatible currencies, and unverified evidence stay
+qualified or incomplete. It does not retrieve live market prices or update BOQ
+pricing.
+
+## Construction document review
+
+Document intake currently supports browser-session-only PDF and DOCX text
+extraction. PDF page and DOCX paragraph/table references are retained; scanned
+PDF OCR, visual drawing interpretation, and DOCX headers, footers, notes, and
+embedded media are not supported. Extracted statements remain unverified.
+
+The review flags possible scope exclusions and qualifications, surfaces explicit
+dimension candidates without calculating quantities, and identifies named
+technical references without retrieving or confirming their edition,
+applicability, or compliance. Cross-document value differences are review cues;
+the system does not select an authoritative source or update BOQ data.
+
+XLSX document intake is temporarily disabled because the existing parser has
+unresolved security advisories. Workbook bytes are rejected before being read.
+Thapello's separate BOQ Excel export remains available; this does not enable
+workbook ingestion.
+
 ## Getting Started
 
 First, run the development server:

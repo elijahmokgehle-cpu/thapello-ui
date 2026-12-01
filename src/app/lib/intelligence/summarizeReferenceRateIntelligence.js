@@ -1,7 +1,8 @@
-import { summarizePricingRequests } from "../boq/buildPricingRequest.js";
-import { buildRateIntelligenceContext } from "./buildRateIntelligenceContext.js";
-import { assessReferenceRates } from "./assessReferenceRates.js";
-import { buildReferencePricingDecision } from "./buildReferencePricingDecision.js";
+import {
+  getPricingRequest,
+  summarizePricingRequests,
+} from "../boq/buildPricingRequest.js";
+import { assessRateEvidence } from "./constructionIntelligence.js";
 
 /**
  * Derive the current pricing and reference coverage summary from BOQ state.
@@ -14,6 +15,7 @@ export function summarizeReferenceRateIntelligence({
   boq = [],
   projectProfile,
   intelligenceProfile,
+  projectContext,
   benchmarks = [],
 } = {}) {
   const requestSummary = summarizePricingRequests(boq);
@@ -21,15 +23,12 @@ export function summarizeReferenceRateIntelligence({
     ? boq.filter((item) => item?.pricingRequest)
     : [];
   const decisions = requests.map((item) => {
-    const context = buildRateIntelligenceContext({
-      request: item.pricingRequest,
+    return assessRateEvidence({
+      request: getPricingRequest(item, projectContext) || {},
       projectProfile,
       intelligenceProfile,
-    });
-    return buildReferencePricingDecision({
-      context,
-      assessment: assessReferenceRates({ context, benchmarks }),
-    });
+      benchmarks,
+    }).decision;
   });
   const referenceAvailable = decisions.filter((decision) => decision.candidateCount > 0).length;
 

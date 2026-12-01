@@ -23,6 +23,16 @@ export function buildGenerationContext(input = {}) {
   const { constructionIntelligence } = intelligenceAnalysis;
   const { normalizedProfile, assessment, profileCompleteness } =
     constructionIntelligence;
+  const missingProfileFields = Object.entries(normalizedProfile)
+    .filter(([, value]) => value === "")
+    .map(([field]) => field);
+  const missingProjectContextFields = Object.entries({
+    projectName: normalizeContextValue(input.projectName),
+    area: normalizeContextValue(input.area),
+    location: normalizeContextValue(input.location),
+  })
+    .filter(([, value]) => value === "")
+    .map(([field]) => field);
 
   return {
     schemaVersion: BOQ_CONTEXT_VERSION,
@@ -31,9 +41,11 @@ export function buildGenerationContext(input = {}) {
       area: normalizeContextValue(input.area),
       location: normalizeContextValue(input.location),
     },
+    missingProjectContextFields,
     intelligence: {
       engineVersion: intelligenceAnalysis.engineVersion,
       profileCompleteness,
+      missingProfileFields,
       normalizedProfile,
       assessment,
     },
@@ -50,6 +62,6 @@ export function buildGenerationContext(input = {}) {
       rateMode: "manual",
       totalMode: "existing-item-calculation",
     },
-    selectedStructure: [],
+    selectedStructure: null,
   };
 }

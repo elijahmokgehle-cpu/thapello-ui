@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import useAuth from "./lib/useAuth";
 import { db } from "./lib/firebase";
@@ -23,13 +23,38 @@ import SavedProjectsList from "./components/SavedProjectsList";
 import ProjectIntelligenceProfile from "./components/ProjectIntelligenceProfile";
 import IntelligencePreviewPanel from "./components/IntelligencePreviewPanel";
 import PricingRequestForm from "./components/PricingRequestForm";
+import SouthAfricanCatalogueBrowser from "./components/SouthAfricanCatalogueBrowser";
+import ScopeBoqGenerator from "./components/ScopeBoqGenerator";
+import ProjectDocumentIntake from "./components/ProjectDocumentIntake";
+import ThemeToggle from "./components/ThemeToggle";
 import { analyzeProjectProfile } from "./lib/intelligence/rulesEngine";
-import { buildRateIntelligenceContext } from "./lib/intelligence/buildRateIntelligenceContext";
 import { calculateBoqTotals } from "./lib/boq/calculateBoqTotals";
+import { buildBoqExportData } from "./lib/boq/buildBoqExportData";
+import { listBoqStructures } from "./lib/boq/boqStructureRegistry";
+import {
+  mergeGeneratedBoqItems,
+} from "./lib/boq/generateBoqItems";
+import { processQsTask } from "./lib/intelligence/qsTaskEngine";
+import { addSouthAfricanCatalogueItem } from "./lib/boq/southAfricanBuildingCatalogue";
+import {
+  createBoqItem,
+  updateBoqItem,
+  validateBoqItems,
+} from "./lib/boq/boqItemContract";
+import {
+  buildProjectRecord,
+  restoreProjectRecord,
+} from "./lib/boq/projectPersistence";
 import {
   buildPricingRequest,
+  isPricingRequest,
   pricingRequestToBoqItem,
 } from "./lib/boq/buildPricingRequest";
+import ConversationalQsWorkspace from "./components/ConversationalQsWorkspace";
+import {
+  createEmptyDocumentContext,
+  normalizeDocumentContext,
+} from "./lib/intelligence/conversationDocumentContext";
 
 export default function Page() {
   const router = useRouter();
@@ -43,7 +68,12 @@ export default function Page() {
   const [currency, setCurrency] = useState("R");
 
   const [boq, setBoq] = useState([]);
-  const [grandTotal, setGrandTotal] = useState(0);
+  const boqTotals = calculateBoqTotals(boq);
+  const hasKnownLineAmounts = boqTotals.items.some((item) =>
+    item.pricingStatus === "complete"
+      ? item.total !== undefined
+      : item.provisionalTotal !== undefined
+  );
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -52,6 +82,16 @@ export default function Page() {
   const [buildingCategory, setBuildingCategory] = useState("");
   const [constructionMethod, setConstructionMethod] = useState("");
   const [qualityLevel, setQualityLevel] = useState("");
+  const [selectedBoqStructureId, setSelectedBoqStructureId] = useState("");
+  const [generationFeedback, setGenerationFeedback] = useState("");
+  const [scopeDescription, setScopeDescription] = useState("");
+  const [scopeSuggestions, setScopeSuggestions] = useState(null);
+  const [isAnalyzingScope, setIsAnalyzingScope] = useState(false);
+  const [activeProjectId, setActiveProjectId] = useState(null);
+  const [documentSessionKey, setDocumentSessionKey] = useState(0);
+  const [documentContext, setDocumentContext] = useState(() =>
+    createEmptyDocumentContext(0)
+  );
 
   const [projects, setProjects] = useState([]);
 
@@ -67,8 +107,33 @@ export default function Page() {
     "kg",
     "tons",
     "pcs",
+    "No.",
+    "t",
     "item",
   ];
+
+  const loadProjects = useCallback(async () => {
+    try {
+      if (!user) return;
+
+      const q = query(
+        collection(db, "projects"),
+        where("userId", "==", user.uid),
+        orderBy("timestamp", "desc")
+      );
+
+      const snapshot = await getDocs(q);
+
+      const loadedProjects = snapshot.docs.map((doc) => ({
+        id: doc.id,
+        ...doc.data(),
+      }));
+
+      setProjects(loadedProjects);
+    } catch (error) {
+      console.error(error);
+    }
+  }, [user]);
 
   useEffect(() => {
     if (!loading) {
@@ -79,15 +144,17 @@ export default function Page() {
         loadProjects();
       }
     }
-  }, [loading, user, router]);
-
-  useEffect(() => {
-    setGrandTotal(calculateBoqTotals(boq).grandTotal);
-  }, [boq]);
+  }, [loading, user, router, loadProjects]);
 
   const generateBOQ = async () => {
+    if (!selectedBoqStructureId) {
+      setGenerationFeedback("Choose a BOQ structure before generating.");
+      return;
+    }
+
     try {
       setIsGenerating(true);
+      setGenerationFeedback("");
 
       const analysis = analyzeProjectProfile({
         projectType,
@@ -110,16 +177,27 @@ export default function Page() {
           constructionMethod,
           qualityLevel,
           intelligenceAnalysis: analysis,
+          structureId: selectedBoqStructureId,
         }),
       });
 
       const data = await response.json();
+      if (!response.ok) {
+        setGenerationFeedback(
+          data.error || "Unable to generate a BOQ for this selection."
+        );
+        return;
+      }
 
-      setBoq(data.items || []);
-      setGrandTotal(data.grandTotal || 0);
+      if (Array.isArray(data.items) && data.items.length > 0) {
+        setBoq((current) => mergeGeneratedBoqItems(current, data.items));
+      }
+      setGenerationFeedback(data.message || "BOQ generation completed.");
     } catch (error) {
       console.error(error);
-      alert("Failed to generate BOQ");
+      setGenerationFeedback(
+        "BOQ generation failed. Your existing BOQ was not changed; try again."
+      );
     } finally {
       setIsGenerating(false);
     }
@@ -127,23 +205,83 @@ export default function Page() {
 
   const updateItem = (index, field, value) => {
     const updated = boq.map((item, itemIndex) =>
-      itemIndex === index ? { ...item, [field]: value } : item
+      itemIndex === index
+        ? updateBoqItem(
+            item,
+            typeof field === "object" ? field : { [field]: value }
+          )
+        : item
     );
 
     setBoq(calculateBoqTotals(updated).items);
   };
 
   const addItem = () => {
-    setBoq([
+    setBoq(calculateBoqTotals([
       ...boq,
-      {
+      createBoqItem({
         name: "",
-        qty: 0,
+        qty: "",
         unit: "item",
-        rate: 0,
-        total: 0,
-      },
-    ]);
+        pricingBasis: "unresolved",
+      }),
+    ]).items);
+  };
+
+  const addCatalogueItem = (itemId) => {
+    const result = addSouthAfricanCatalogueItem(boq, itemId);
+    setBoq(result.items);
+    return result.added;
+  };
+
+  const analyzeScope = (input) => {
+    setIsAnalyzingScope(true);
+    try {
+      const engineResult = processQsTask({
+        request: {
+          taskId: "scope-assessment",
+          text: input.scopeDescription,
+        },
+        projectInformation: {
+          ...input.projectContext,
+          scopeDescription: input.scopeDescription,
+        },
+        existingItems: input.existingItems,
+      });
+      const result = engineResult.results.scope;
+      setScopeSuggestions(result);
+      return result;
+    } finally {
+      setIsAnalyzingScope(false);
+    }
+  };
+
+  const changeScopeDescription = (value) => {
+    setScopeDescription(value);
+    setScopeSuggestions(null);
+  };
+
+  const addScopeSuggestions = (suggestions) => {
+    let items = boq;
+    let added = 0;
+    let skipped = 0;
+    suggestions.forEach((suggestion) => {
+      const result = addSouthAfricanCatalogueItem(
+        items,
+        suggestion.item.id,
+        {
+          description: suggestion.description,
+          quantity: suggestion.quantity,
+          quantitySource: suggestion.quantitySource,
+          scopeSuggestion: suggestion,
+        }
+      );
+      items = result.items;
+      if (result.added) added += 1;
+      else skipped += 1;
+    });
+    setBoq(items);
+    return { added, skipped };
   };
 
   const addPricingRequest = () => {
@@ -170,6 +308,10 @@ export default function Page() {
   };
 
   const resetBOQ = () => {
+    const nextDocumentSessionKey = documentSessionKey + 1;
+    setActiveProjectId(null);
+    setDocumentSessionKey(nextDocumentSessionKey);
+    setDocumentContext(createEmptyDocumentContext(nextDocumentSessionKey));
     setProjectName("");
     setArea("");
     setLocation("");
@@ -179,7 +321,10 @@ export default function Page() {
     setConstructionMethod("");
     setQualityLevel("");
     setBoq([]);
-    setGrandTotal(0);
+    setSelectedBoqStructureId("");
+    setGenerationFeedback("");
+    setScopeDescription("");
+    setScopeSuggestions(null);
   };
 
   const exportPDF = () => {
@@ -199,26 +344,30 @@ export default function Page() {
     doc.text(`Location: ${location}`, 14, 49);
     doc.text(`Currency: ${currency}`, 14, 56);
 
+    const exportData = buildBoqExportData(boq, currency);
     autoTable(doc, {
       startY: 65,
-      head: [["Item", "Qty", "Unit", "Rate", "Total"]],
-      body: boq.map((item) => [
-        item.name,
-        item.qty,
-        item.unit,
-        item.rate,
-        `${currency}${Number(item.total).toFixed(2)}`,
-      ]),
+      head: [["Item", "Qty", "Unit", "Status", "Rate", "Total"]],
+      body: exportData.rows,
     });
 
-    const finalY = doc.lastAutoTable.finalY + 10;
-
-    doc.setFontSize(14);
-    doc.text(
-      `Grand Total: ${currency}${grandTotal.toFixed(2)}`,
-      14,
-      finalY
-    );
+    autoTable(doc, {
+      startY: doc.lastAutoTable.finalY + 5,
+      body: [[exportData.summaryLabel, exportData.summaryValue]],
+      theme: "plain",
+      styles: { fontSize: 12, fontStyle: "bold" },
+    });
+    if (exportData.outstandingItems.length > 0) {
+      autoTable(doc, {
+        startY: doc.lastAutoTable.finalY + 5,
+        head: [["Row", "Item", "Status"]],
+        body: exportData.outstandingItems.map((item) => [
+          item.index + 1,
+          item.name,
+          item.classification,
+        ]),
+      });
+    }
 
     doc.save("Thapello_AI_BOQ_Report.pdf");
   };
@@ -229,22 +378,32 @@ export default function Page() {
       return;
     }
 
+    const exportData = buildBoqExportData(boq, currency);
     const worksheetData = [
       ["Project Name", projectName],
       ["Area", area],
       ["Location", location],
       ["Currency", currency],
       [],
-      ["Item", "Qty", "Unit", "Rate", "Total"],
-      ...boq.map((item) => [
-        item.name,
-        item.qty,
-        item.unit,
-        item.rate,
-        item.total,
-      ]),
+      ["Item", "Qty", "Unit", "Status", "Rate", "Total"],
+      ...exportData.spreadsheetRows,
       [],
-      ["Grand Total", grandTotal],
+      [
+        exportData.summaryLabel,
+        exportData.summaryAmount ?? exportData.summaryValue,
+      ],
+      ...(exportData.outstandingItems.length > 0
+        ? [
+            [],
+            ["Outstanding items"],
+            ["Row", "Item", "Status"],
+            ...exportData.outstandingItems.map((item) => [
+              item.index + 1,
+              item.name,
+              item.classification,
+            ]),
+          ]
+        : []),
     ];
 
     const worksheet = XLSX.utils.aoa_to_sheet(worksheetData);
@@ -269,7 +428,8 @@ export default function Page() {
         qualityLevel,
       });
 
-      await addDoc(collection(db, "projects"), {
+      const validation = validateBoqItems(boq);
+      const projectRecord = buildProjectRecord({
         projectName,
         area,
         location,
@@ -278,16 +438,27 @@ export default function Page() {
         buildingCategory,
         constructionMethod,
         qualityLevel,
-        intelligenceAnalysis: analysis, // Stored for future reporting and historical intelligence insights
+        selectedBoqStructureId,
+        intelligenceAnalysis: analysis,
         boq,
-        grandTotal,
         userId: user.uid,
         timestamp: new Date(),
       });
+      await addDoc(collection(db, "projects"), projectRecord);
 
-      alert("Project saved successfully.");
+      const validationNotice = validation.issues.length > 0
+        ? `\n\nSaved with ${validation.issues.length} item validation issue(s):\n${validation.issues
+            .slice(0, 8)
+            .map((issue) =>
+              issue.index === null
+                ? `${issue.field}: ${issue.message}`
+                : `Row ${issue.index + 1} (${issue.name || "Unnamed item"}), ${issue.field}: ${issue.message}`
+            )
+            .join("\n")}${validation.issues.length > 8 ? "\nAdditional issues are available in the BOQ." : ""}`
+        : "";
+      alert(`Project saved successfully.${validationNotice}`);
 
-      loadProjects();
+      await loadProjects();
     } catch (error) {
       console.error(error);
       alert("Failed to save project.");
@@ -296,50 +467,24 @@ export default function Page() {
     }
   };
 
-  const loadProjects = async () => {
-    try {
-      if (!user) return;
-
-      const q = query(
-        collection(db, "projects"),
-        where("userId", "==", user.uid),
-        orderBy("timestamp", "desc")
-      );
-
-      const snapshot = await getDocs(q);
-
-      const loadedProjects = snapshot.docs.map((doc) => ({
-        id: doc.id,
-        ...doc.data(),
-      }));
-
-      setProjects(loadedProjects);
-    } catch (error) {
-      console.error(error);
-    }
-  };
-
   const openProject = (project) => {
-    setProjectName(project.projectName || "");
-    setArea(project.area || "");
-    setLocation(project.location || "");
-    setCurrency(project.currency || "R");
-    setProjectType(project.projectType || "");
-    setBuildingCategory(project.buildingCategory || "");
-    setConstructionMethod(project.constructionMethod || "");
-    setQualityLevel(project.qualityLevel || "");
-
-    const savedAnalysis = project.intelligenceAnalysis || null;
-    // Restore saved intelligence snapshot for reporting/audit purposes if available.
-    // The live preview continues to use the current profile inputs.
-    if (savedAnalysis) {
-      console.log("Loaded intelligenceAnalysis snapshot:", savedAnalysis);
-    }
-
-    const loadedBoq = Array.isArray(project.boq) ? project.boq : [];
-    const recalculatedBoq = calculateBoqTotals(loadedBoq);
-    setBoq(recalculatedBoq.items);
-    setGrandTotal(recalculatedBoq.grandTotal);
+    const restored = restoreProjectRecord(project);
+    const nextDocumentSessionKey = documentSessionKey + 1;
+    setActiveProjectId(project.id || null);
+    setDocumentSessionKey(nextDocumentSessionKey);
+    setDocumentContext(createEmptyDocumentContext(nextDocumentSessionKey));
+    setProjectName(restored.projectName ?? "");
+    setArea(restored.area ?? "");
+    setLocation(restored.location ?? "");
+    setCurrency(restored.currency ?? "R");
+    setProjectType(restored.projectType ?? "");
+    setBuildingCategory(restored.buildingCategory ?? "");
+    setConstructionMethod(restored.constructionMethod ?? "");
+    setQualityLevel(restored.qualityLevel ?? "");
+    setSelectedBoqStructureId(restored.selectedBoqStructureId);
+    setBoq(restored.boq);
+    setScopeDescription("");
+    setScopeSuggestions(null);
   };
 
   const intelligenceProfile = analyzeProjectProfile({
@@ -373,6 +518,7 @@ export default function Page() {
           <strong>{projectName || "Untitled project"}</strong>
           <small>{projectType || "Project type pending"} · {area ? `${area} m²` : "Area pending"}</small>
         </div>
+        <ThemeToggle />
       </header>
 
       <main className="app-main">
@@ -385,30 +531,34 @@ export default function Page() {
           <div className="workspace-intro__meta">
             <span className="workspace-intro__meta-label">Workspace status</span>
             <strong>{boq.length > 0 ? "Active BOQ" : "Ready for a request"}</strong>
-            <span>{boq.filter((item) => item.pricingRequest).length} pricing requests</span>
+            <span>{boq.filter(isPricingRequest).length} pricing requests</span>
           </div>
         </section>
 
-      <PricingRequestForm
-        description={requestDescription}
-        quantity={requestQuantity}
-        unit={requestUnit}
-        setDescription={setRequestDescription}
-        setQuantity={setRequestQuantity}
-        setUnit={setRequestUnit}
-        addPricingRequest={addPricingRequest}
-      />
-
-      {requestFeedback && (
-        <p className="request-feedback" role="status">
-          {requestFeedback}
-        </p>
-      )}
+        <ConversationalQsWorkspace
+          projectContext={{
+            projectName,
+            area,
+            location,
+            currency,
+            projectType,
+            buildingCategory,
+            constructionMethod,
+            qualityLevel,
+            scopeDescription,
+          }}
+          existingItems={boq}
+          documentContext={documentContext}
+          projectKey={
+            activeProjectId ||
+            `draft-session:${documentSessionKey}`
+          }
+        />
 
       <section className="project-overview" aria-labelledby="project-overview-title">
         <div className="section-heading">
           <div>
-            <div className="section-kicker">Project setup</div>
+            <div className="section-kicker">01 / Project information</div>
             <h2 id="project-overview-title">Project context</h2>
           </div>
           <span className="section-heading__hint">Context informs review, never replaces pricing.</span>
@@ -429,6 +579,9 @@ export default function Page() {
             isSaving={isSaving}
             loadProjects={loadProjects}
             resetBOQ={resetBOQ}
+            boqStructures={listBoqStructures()}
+            selectedBoqStructureId={selectedBoqStructureId}
+            setSelectedBoqStructureId={setSelectedBoqStructureId}
           />
           <div className="project-overview__intelligence">
             <ProjectIntelligenceProfile
@@ -453,7 +606,71 @@ export default function Page() {
         </div>
       </section>
 
-      <ExportControls exportPDF={exportPDF} exportExcel={exportExcel} />
+      <ProjectDocumentIntake
+        key={documentSessionKey}
+        sessionKey={documentSessionKey}
+        onDocumentContextChange={(nextContext) => {
+          if (nextContext.sessionKey !== documentSessionKey) return;
+          setDocumentContext(normalizeDocumentContext(nextContext));
+        }}
+        projectId={
+          activeProjectId ||
+          (projectName.trim() ? `draft:${projectName.trim()}` : null)
+        }
+        projectInformation={{
+          projectName,
+          area,
+          location,
+          projectType,
+          buildingCategory,
+          constructionMethod,
+          qualityLevel,
+          scopeDescription,
+        }}
+      />
+
+      <ScopeBoqGenerator
+        existingItems={boq}
+        projectContext={{
+          projectName,
+          area,
+          location,
+          projectType,
+          buildingCategory,
+          constructionMethod,
+          qualityLevel,
+        }}
+        onAddSuggestions={addScopeSuggestions}
+        onScopeChange={changeScopeDescription}
+        scopeDescription={scopeDescription}
+        suggestionsResult={scopeSuggestions}
+        onAnalyzeScope={analyzeScope}
+        isAnalyzing={isAnalyzingScope}
+      />
+
+      <SouthAfricanCatalogueBrowser onAddItem={addCatalogueItem} />
+
+      <PricingRequestForm
+        description={requestDescription}
+        quantity={requestQuantity}
+        unit={requestUnit}
+        setDescription={setRequestDescription}
+        setQuantity={setRequestQuantity}
+        setUnit={setRequestUnit}
+        addPricingRequest={addPricingRequest}
+      />
+
+      {requestFeedback && (
+        <p className="request-feedback" role="status">
+          {requestFeedback}
+        </p>
+      )}
+
+      {generationFeedback && (
+        <p className="request-feedback" role="status">
+          {generationFeedback}
+        </p>
+      )}
 
       {boq.length > 0 && (
         <>
@@ -470,15 +687,76 @@ export default function Page() {
               qualityLevel,
             }}
             intelligenceProfile={intelligenceProfile}
+            projectContext={{ projectName, area, location }}
             benchmarks={[]}
           />
 
-          <div className="grand-total" aria-label="Grand total">
-            <span>Calculated BOQ total</span>
-            <strong>{currency}{grandTotal.toFixed(2)}</strong>
+          <div
+            className="grand-total"
+            aria-label={
+              boqTotals.classification === "complete"
+                ? "Confirmed grand total"
+                : "Provisional BOQ total"
+            }
+          >
+            <span>
+              {boqTotals.classification === "complete"
+                ? "Confirmed grand total"
+                : boqTotals.arithmeticValid &&
+                  boqTotals.classification !== "invalid" &&
+                  hasKnownLineAmounts
+                  ? "Provisional Subtotal"
+                  : boqTotals.arithmeticValid
+                    ? hasKnownLineAmounts
+                      ? "Known subtotal (not confirmed)"
+                      : "No priced amounts available"
+                    : "Subtotal unavailable — arithmetic overflow"}
+            </span>
+            <strong>
+              {boqTotals.classification === "complete" &&
+              boqTotals.confirmedGrandTotal !== null
+                ? `${currency}${boqTotals.confirmedGrandTotal.toFixed(2)}`
+                : boqTotals.arithmeticValid &&
+                  boqTotals.classification !== "complete" &&
+                  boqTotals.provisionalSubtotal !== null &&
+                  hasKnownLineAmounts
+                  ? `${currency}${boqTotals.provisionalSubtotal.toFixed(2)}`
+                  : boqTotals.arithmeticValid
+                    ? "No priced amounts available"
+                    : "Not available"}
+            </strong>
+            {boqTotals.outstandingItems.length > 0 && (
+              <div aria-live="polite">
+                <strong>Outstanding items</strong>
+                <ul>
+                  {boqTotals.outstandingItems.map((item) => (
+                    <li key={item.id ?? item.index}>
+                      Row {item.index + 1}: {item.name || "Unnamed item"} — {item.classification}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {!boqTotals.arithmeticValid && (
+              <div role="alert">
+                <strong>Rows contributing to the overflow</strong>
+                <ul>
+                  {boqTotals.items
+                    .map((item, index) => ({ item, index }))
+                    .filter(({ item }) => item.total !== undefined)
+                    .map(({ item, index }) => (
+                      <li key={item.id ?? index}>
+                        Row {index + 1}: {item.name || "Unnamed item"}
+                      </li>
+                    ))}
+                </ul>
+              </div>
+            )}
           </div>
         </>
       )}
+
+      <ExportControls exportPDF={exportPDF} exportExcel={exportExcel} />
 
       <section className="saved-projects-section" aria-labelledby="saved-projects-title">
         <div className="section-heading">

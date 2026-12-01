@@ -12,6 +12,7 @@ const REQUIRED_FIELDS = ["id", "description", "unit"];
 const OPTIONAL_FIELDS = [
   "category",
   "currency",
+  "specification",
   "sourceName",
   "sourceReference",
   "sourceVersion",
@@ -163,6 +164,17 @@ export function validateReferenceRate(input = {}) {
   );
   if (reference.verified !== undefined && typeof reference.verified !== "boolean") {
     errors.push("verified must be a boolean");
+  }
+  ["currency", "specification", "country", "region", "province", "city"].forEach((field) => {
+    if (reference[field] !== undefined && typeof reference[field] !== "string") {
+      errors.push(`${field} must be a string when supplied`);
+    }
+  });
+  if (
+    reference.locationScope !== undefined &&
+    typeof reference.locationScope !== "string"
+  ) {
+    errors.push("locationScope must be a string when supplied");
   }
   if (reference.locationScope !== undefined && !["country", "region", "province", "city"].includes(reference.locationScope)) {
     errors.push("locationScope must be country, region, province, or city");
