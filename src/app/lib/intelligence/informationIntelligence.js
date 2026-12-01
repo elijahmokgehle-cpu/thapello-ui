@@ -1,4 +1,5 @@
 import { getConstructionKnowledgeBase } from "../boq/constructionKnowledge.js";
+import { getUnresolvedProjectFactConflicts } from "./conversationContinuity.js";
 
 export const INFORMATION_ASSESSMENT_VERSION = "1.0.0";
 
@@ -19,6 +20,11 @@ export const INFORMATION_EVIDENCE_CLASSES = Object.freeze([
   "estimate",
   "assumption",
   "professional-judgement",
+]);
+
+export const INFORMATION_CORRECTION_STATUSES = Object.freeze([
+  "not-corrected",
+  "user-corrected",
 ]);
 
 const TASK_REQUIREMENTS = [
@@ -544,9 +550,19 @@ function recordHasValue(record) {
     isPresent(record.value);
 }
 
-function makeProjectInformationRecords(projectInformation, projectId) {
-  return Object.entries(projectInformation || {})
+function makeProjectInformationRecords(
+  projectInformation,
+  projectId,
+  projectFactLedger
+) {
+  const unresolvedConflicts =
+    getUnresolvedProjectFactConflicts(projectFactLedger);
+  const conflictedFields = new Set(
+    unresolvedConflicts.map(({ field }) => field)
+  );
+  const supplied = Object.entries(projectInformation || {})
     .filter(([, value]) => isPresent(value))
+    .filter(([fieldId]) => !conflictedFields.has(fieldId))
     .map(([fieldId, value]) => ({
       id: `project-input:${fieldId}`,
       fieldId,
@@ -555,10 +571,40 @@ function makeProjectInformationRecords(projectInformation, projectId) {
       sourceCategory: "user-provided",
       sourceReference: `projectInformation.${fieldId}`,
       projectId: projectId || null,
+      userConfirmationStatus:
+        projectFactLedger?.[fieldId]?.userConfirmationStatus === "confirmed-by-user"
+          ? "confirmed-by-user"
+          : "unconfirmed",
+      userCorrectionStatus:
+        projectFactLedger?.[fieldId]?.status === "user-corrected"
+          ? "user-corrected"
+          : "not-corrected",
       verificationStatus: "not-verified",
       evidenceClass: "user-supplied",
       limitations: ["Supplied project input; not independently verified."],
     }));
+  const conflicts = unresolvedConflicts.flatMap(({ field, values }) => {
+    const records = values.length > 0 ? values : [{}];
+    return records.map((entry, index) => ({
+      id: `project-conflict:${field}:${index + 1}`,
+      fieldId: field,
+      description: field,
+      ...(entry.value !== undefined ? { value: entry.value } : {}),
+      sourceCategory: "user-provided",
+      sourceOrigin: entry.source || "user-message",
+      sourceReference: entry.sourceReference || null,
+      sourceMessage: entry.message || null,
+      projectId: projectId || null,
+      userConfirmationStatus: "unconfirmed",
+      userCorrectionStatus: "not-corrected",
+      verificationStatus: "conflicted",
+      evidenceClass: "user-supplied",
+      limitations: [
+        "Conflicting project information is unresolved; neither value is selected.",
+      ],
+    }));
+  });
+  return [...supplied, ...conflicts];
 }
 
 export function getInformationAccessFramework() {
@@ -616,6 +662,20 @@ export function validateInformationRecord(record = {}) {
     errors.push("Information record verificationStatus is unsupported.");
   }
   if (
+    record.userConfirmationStatus !== undefined &&
+    !["unconfirmed", "confirmed-by-user"].includes(
+      record.userConfirmationStatus
+    )
+  ) {
+    errors.push("Information record userConfirmationStatus is unsupported.");
+  }
+  if (
+    record.userCorrectionStatus !== undefined &&
+    !INFORMATION_CORRECTION_STATUSES.includes(record.userCorrectionStatus)
+  ) {
+    errors.push("Information record userCorrectionStatus is unsupported.");
+  }
+  if (
     record.retrievalStatus !== undefined &&
     !["not-retrieved", "retrieved"].includes(record.retrievalStatus)
   ) {
@@ -663,7 +723,7 @@ function assessRequirement(requirement, records, relevanceSignals) {
   );
   const conflicted =
     distinctValues.size > 1 ||
-    suppliedRecords.some(
+    relevantRecords.some(
       ({ verificationStatus }) => verificationStatus === "conflicted"
     );
   const isTriggerActive = requirement.trigger
@@ -678,10 +738,27 @@ function assessRequirement(requirement, records, relevanceSignals) {
     ({ verificationStatus: status }) => status === "verified"
   )
     ? "verified"
-    : suppliedRecords.length > 0
+    : suppliedRecords.length > 0 || conflicted
       ? "not-verified"
       : "unknown";
-  const evidenceIds = suppliedRecords.map(({ id }) => id);
+  const userConfirmationStatus =
+    suppliedRecords.length > 0 &&
+    !conflicted &&
+    suppliedRecords.every(
+      ({ userConfirmationStatus: status }) => status === "confirmed-by-user"
+    )
+      ? "confirmed-by-user"
+      : "unconfirmed";
+  const userCorrectionStatus =
+    !conflicted &&
+    suppliedRecords.some(
+      ({ userCorrectionStatus: status }) => status === "user-corrected"
+    )
+      ? "user-corrected"
+      : "not-corrected";
+  const evidenceIds = relevantRecords
+    .filter((record) => recordHasValue(record) || record.verificationStatus === "conflicted")
+    .map(({ id }) => id);
   let status;
   if (!applicable) status = "conditional-not-assessed";
   else if (
@@ -699,10 +776,12 @@ function assessRequirement(requirement, records, relevanceSignals) {
     applicability: applicable ? "applicable" : "not-determined",
     status,
     verificationStatus,
+    userConfirmationStatus,
+    userCorrectionStatus,
     sufficientForRequestedTask:
       applicable && status === "supplied" && verificationStatus === "verified",
     evidenceRecordIds: evidenceIds,
-    sourceReferences: suppliedRecords
+    sourceReferences: relevantRecords
       .map(({ sourceReference }) => sourceReference)
       .filter(Boolean),
     ambiguity: suppliedRecords.flatMap((record) =>
@@ -771,6 +850,14 @@ function assessEvidenceRecord(record) {
     availability: supplied ? "supplied" : "unknown",
     retrievalStatus,
     recordVerificationStatus: record.verificationStatus || "not-verified",
+    userConfirmationStatus:
+      record.userConfirmationStatus === "confirmed-by-user"
+        ? "confirmed-by-user"
+        : "unconfirmed",
+    userCorrectionStatus:
+      record.userCorrectionStatus === "user-corrected"
+        ? "user-corrected"
+        : "not-corrected",
     traceability: {
       sourceReference: record.sourceReference || null,
       projectId: record.projectId || null,
@@ -791,7 +878,12 @@ function assessEvidenceRecord(record) {
 
 export function documentExtractionToInformationRecords(
   document,
-  { fieldMappings = {}, projectId = null, relatedTasks = [] } = {}
+  {
+    fieldMappings = {},
+    projectId = null,
+    relatedTasks = [],
+    confirmedBlockIds = [],
+  } = {}
 ) {
   if (
     !document ||
@@ -802,6 +894,9 @@ export function documentExtractionToInformationRecords(
   ) {
     return [];
   }
+  const confirmedIds = new Set(
+    Array.isArray(confirmedBlockIds) ? confirmedBlockIds : []
+  );
   return document.extractedContent.flatMap((block) => {
     const fieldId = fieldMappings[block.id];
     if (typeof fieldId !== "string" || !fieldId.trim() || !block.text) return [];
@@ -824,6 +919,9 @@ export function documentExtractionToInformationRecords(
       pageOrSection: JSON.stringify(block.location),
       retrievalStatus: "retrieved",
       retrievedAt: document.uploadedAt,
+      userConfirmationStatus: confirmedIds.has(block.id)
+        ? "confirmed-by-user"
+        : "unconfirmed",
       verificationStatus: "not-verified",
       evidenceClass: "document-retrieved",
       evidenceQuality: "unknown",
@@ -842,6 +940,7 @@ export function assessProjectInformation({
   taskId,
   projectId = null,
   projectInformation = {},
+  projectFactLedger = {},
   informationRecords = [],
   relevanceSignals = [],
   documents = [],
@@ -860,9 +959,23 @@ export function assessProjectInformation({
   }
 
   const suppliedRecords = [
-    ...makeProjectInformationRecords(projectInformation, projectId),
+    ...makeProjectInformationRecords(
+      projectInformation,
+      projectId,
+      projectFactLedger
+    ),
     ...(Array.isArray(informationRecords) ? informationRecords : []),
   ];
+  const unresolvedProjectConflicts =
+    getUnresolvedProjectFactConflicts(projectFactLedger).map((conflict) => ({
+      ...conflict,
+      evidenceRecordIds:
+        conflict.values.length > 0
+          ? conflict.values.map(
+              (_, index) => `project-conflict:${conflict.field}:${index + 1}`
+            )
+          : [`project-conflict:${conflict.field}:1`],
+    }));
   const evidenceRegister = suppliedRecords.map(assessEvidenceRecord);
   const recordIssues = evidenceRegister
     .filter(({ validation }) => !validation.valid)
@@ -967,18 +1080,26 @@ export function assessProjectInformation({
     decision: {
       status,
       explanation:
-        status === "request-information"
+        unresolvedProjectConflicts.length > 0
+          ? "One or more project facts remain unresolved conflicts. Neither value has been selected; clarify each affected field before relying on it."
+          : status === "request-information"
           ? "Essential information is missing, ambiguous, or conflicting. Do not present an unqualified assessment."
           : status === "qualified-assessment"
             ? "Some information is unverified, invalid, or conditionally relevant. Proceed only with stated limitations and unresolved items."
             : "No applicable information gaps were identified by this requirements set; this does not certify project completeness.",
     },
     requirements,
+    unresolvedProjectConflicts,
     recordIssues,
     documents: documentRegister,
     confirmedInformation: evidenceRegister.filter(
       ({ availability, recordVerificationStatus }) =>
         availability === "supplied" && recordVerificationStatus === "verified"
+    ),
+    userConfirmedInformation: evidenceRegister.filter(
+      ({ availability, userConfirmationStatus }) =>
+        availability === "supplied" &&
+        userConfirmationStatus === "confirmed-by-user"
     ),
     missingInformation: requirements.filter(
       ({ applicability, status, importance }) =>
@@ -1020,8 +1141,9 @@ export function assessProjectInformation({
       )
       .map(({ id, field, status }) => ({ requirementId: id, field, status })),
     questions,
-    nextActions: questions.map(
-      ({ requirementId, sourceCategory, priority }) => ({
+    nextActions: [
+      ...questions.map(
+        ({ requirementId, sourceCategory, priority }) => ({
         requirementId,
         action:
           sourceCategory === "project-document"
@@ -1032,8 +1154,19 @@ export function assessProjectInformation({
                 ? "Obtain and verify the referenced external source before relying on it."
                 : "Request clarification from the project source or responsible professional.",
         priority,
-      })
-    ),
+        })
+      ),
+      ...unresolvedProjectConflicts
+        .filter(({ field }) =>
+          !questions.some(({ fieldId }) => fieldId === field)
+        )
+        .map(({ field }) => ({
+          requirementId: null,
+          fieldId: field,
+          action: `Request explicit clarification for the conflicting ${field} information.`,
+          priority: "required",
+        })),
+    ],
     evidenceRegister,
     sourceAccess: getInformationAccessFramework(),
     limitations: [
@@ -1041,6 +1174,9 @@ export function assessProjectInformation({
       "Presence of a document reference does not mean the document contents were accessed or checked.",
       "Information extraction and completeness checks are limited to explicit field IDs and supplied evidence records.",
       "This assessment supports, but does not replace, project-specific QS judgement.",
+      ...(unresolvedProjectConflicts.length > 0
+        ? ["Project-fact conflicts are unresolved and no disputed value is selected for task use."]
+        : []),
     ],
   };
 }

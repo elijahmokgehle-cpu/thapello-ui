@@ -2384,7 +2384,9 @@ test("builds export rows safely for incomplete pricing and labels provisional to
 
   assert.equal(exportData.summaryLabel, "Provisional subtotal");
   assert.equal(exportData.summaryValue, "R20.00");
-  assert.equal(exportData.spreadsheetRows[1][5], "Not available");
+  assert.equal(exportData.rows[1][7], "Not available");
+  assert.equal(exportData.rows[1][8], "Not available");
+  assert.equal(exportData.spreadsheetRows[1][7], "Not available");
   assert.deepEqual(
     exportData.outstandingItems.map(({ name, classification }) => ({
       name,
@@ -2407,9 +2409,12 @@ test("export output never presents invalid pricing as confirmed or zero", () => 
 
   assert.equal(exportData.summaryLabel, "Total unavailable — invalid pricing");
   assert.equal(exportData.summaryValue, "Not available");
-  assert.equal(exportData.rows[0][4], "Not available");
-  assert.equal(exportData.rows[0][5], "Not available");
-  assert.equal(exportData.spreadsheetRows[0][4], "Not available");
+  assert.equal(exportData.rows[0][4], "item");
+  assert.equal(exportData.rows[0][7], "Not available");
+  assert.equal(exportData.rows[0][8], "Not available");
+  assert.equal(exportData.spreadsheetRows[0][4], "item");
+  assert.equal(exportData.spreadsheetRows[0][7], "Not available");
+  assert.equal(exportData.spreadsheetRows[0][8], "Not available");
 });
 
 test("export output withholds totals on arithmetic overflow", () => {

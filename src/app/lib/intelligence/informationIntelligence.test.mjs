@@ -168,6 +168,149 @@ test("explicitly supplied and verified information retains source traceability",
   assert.equal(result.confirmedInformation.some(({ id }) => id === record.id), true);
 });
 
+test("user confirmation remains separate from independent source verification", () => {
+  const result = assessProjectInformation({
+    taskId: "boq-preparation",
+    projectInformation: {
+      scopeDescription: "Residential building.",
+      location: "Gqeberha",
+    },
+    projectFactLedger: {
+      scopeDescription: {
+        userConfirmationStatus: "confirmed-by-user",
+      },
+      location: {
+        userConfirmationStatus: "confirmed-by-user",
+      },
+    },
+  });
+  const scopeRequirement = result.requirements.find(
+    ({ field }) => field === "scopeDescription"
+  );
+  const locationRecord = result.evidenceRegister.find(
+    ({ fieldId }) => fieldId === "location"
+  );
+
+  assert.equal(scopeRequirement.userConfirmationStatus, "confirmed-by-user");
+  assert.equal(scopeRequirement.verificationStatus, "not-verified");
+  assert.equal(scopeRequirement.sufficientForRequestedTask, false);
+  assert.equal(locationRecord.userConfirmationStatus, "confirmed-by-user");
+  assert.equal(locationRecord.recordVerificationStatus, "not-verified");
+  assert.ok(result.userConfirmedInformation.some(
+    ({ fieldId }) => fieldId === "location"
+  ));
+  assert.equal(result.confirmedInformation.some(
+    ({ fieldId }) => fieldId === "location"
+  ), false);
+});
+
+test("user-corrected project information stays distinct from confirmation and verification", () => {
+  const result = assessProjectInformation({
+    taskId: "boq-preparation",
+    projectInformation: {
+      scopeDescription: "Residential building.",
+      area: "310 square metres",
+    },
+    projectFactLedger: {
+      scopeDescription: {
+        status: "user-corrected",
+        userConfirmationStatus: "unconfirmed",
+        verificationStatus: "not-independently-verified",
+      },
+    },
+  });
+  const scopeRequirement = result.requirements.find(
+    ({ field }) => field === "scopeDescription"
+  );
+  const scopeRecord = result.evidenceRegister.find(
+    ({ fieldId }) => fieldId === "scopeDescription"
+  );
+
+  assert.equal(scopeRequirement.userCorrectionStatus, "user-corrected");
+  assert.equal(scopeRequirement.userConfirmationStatus, "unconfirmed");
+  assert.equal(scopeRequirement.verificationStatus, "not-verified");
+  assert.equal(scopeRecord.userCorrectionStatus, "user-corrected");
+  assert.equal(scopeRecord.userConfirmationStatus, "unconfirmed");
+  assert.equal(scopeRecord.recordVerificationStatus, "not-verified");
+  assert.equal(
+    result.userConfirmedInformation.some(({ fieldId }) => fieldId === "scopeDescription"),
+    false
+  );
+});
+
+test("unresolved project-fact conflicts produce conflicting evidence records instead of a selected value", () => {
+  const result = assessProjectInformation({
+    taskId: "boq-preparation",
+    projectInformation: {
+      scopeDescription: "replace the roof covering",
+      projectName: "Riverside Clinic",
+    },
+    projectFactLedger: {
+      scopeDescription: {
+        value: "replace the ceiling lining",
+        previousValue: "replace the roof covering",
+        status: "conflicting-user-statement",
+        userConfirmationStatus: "unconfirmed",
+        verificationStatus: "not-independently-verified",
+        conflictingValues: [
+          {
+            value: "replace the roof covering",
+            source: "user-message",
+            message: "Scope of work: replace the roof covering.",
+          },
+          {
+            value: "replace the ceiling lining",
+            source: "user-message",
+            message: "Scope of work: replace the ceiling lining.",
+          },
+        ],
+      },
+    },
+  });
+  const scope = result.requirements.find(
+    ({ field }) => field === "scopeDescription"
+  );
+  const scopeRecords = result.evidenceRegister.filter(
+    ({ fieldId }) => fieldId === "scopeDescription"
+  );
+
+  assert.equal(scope.status, "conflicting");
+  assert.equal(scope.sufficientForRequestedTask, false);
+  assert.equal(
+    result.evidenceRegister.some(({ id }) => id === "project-input:scopeDescription"),
+    false
+  );
+  assert.deepEqual(
+    scopeRecords.map(({ value }) => value),
+    ["replace the roof covering", "replace the ceiling lining"]
+  );
+  assert.deepEqual(
+    scopeRecords.map(({ sourceMessage }) => sourceMessage),
+    [
+      "Scope of work: replace the roof covering.",
+      "Scope of work: replace the ceiling lining.",
+    ]
+  );
+  assert.ok(scopeRecords.every(({ sourceOrigin }) => sourceOrigin === "user-message"));
+  assert.ok(scopeRecords.every(({ recordVerificationStatus }) =>
+    recordVerificationStatus === "conflicted"
+  ));
+  assert.deepEqual(
+    result.unresolvedProjectConflicts[0].values.map(({ message }) => message),
+    [
+      "Scope of work: replace the roof covering.",
+      "Scope of work: replace the ceiling lining.",
+    ]
+  );
+  assert.ok(result.questions.some(({ fieldId, question }) =>
+    fieldId === "scopeDescription" && /resolve the conflicting information/i.test(question)
+  ));
+  assert.equal(
+    result.requirements.find(({ field }) => field === "projectName").status,
+    "supplied"
+  );
+});
+
 test("detects conflicting evidence and ambiguous supplied information", () => {
   const result = assessProjectInformation({
     taskId: "boq-preparation",

@@ -33,7 +33,9 @@ export default function BOQEditor({
   updateItem,
   addItem,
   deleteItem,
+  moveItem,
   currency,
+  sections = [],
   projectProfile,
   intelligenceProfile,
   projectContext = {},
@@ -73,7 +75,7 @@ export default function BOQEditor({
     ["depth", "Depth"],
   ];
 
-  if (!boq || boq.length === 0) return null;
+  if (!Array.isArray(boq)) return null;
 
   const activeItem =
     activePricingIndex === null ? null : boq[activePricingIndex];
@@ -660,10 +662,46 @@ export default function BOQEditor({
                     </span>
                   </div>
                 )}
+                <span className="boq-row-number">Item {index + 1}</span>
                 <input
+                  aria-label={`Description for item ${index + 1}`}
                   value={item.name}
                   onChange={(e) => updateItem(index, "name", e.target.value)}
                 />
+                <label className="boq-row-field">
+                  Section
+                  <select
+                    aria-label={`Section for ${item.name || `item ${index + 1}`}`}
+                    value={item.sectionId ?? ""}
+                    onChange={(event) =>
+                      updateItem(index, "sectionId", event.target.value)
+                    }
+                  >
+                    <option value="">Unassigned</option>
+                    {item.sectionId &&
+                      !sections.some(({ id }) => id === item.sectionId) && (
+                        <option value={item.sectionId}>
+                          Unregistered section ({item.sectionId})
+                        </option>
+                      )}
+                    {sections.map((section) => (
+                      <option key={section.id} value={section.id}>
+                        {section.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="boq-row-field">
+                  Notes / assumptions
+                  <textarea
+                    aria-label={`Notes and assumptions for ${item.name || `item ${index + 1}`}`}
+                    rows={2}
+                    value={item.notes ?? item.customNote ?? ""}
+                    onChange={(event) =>
+                      updateItem(index, "notes", event.target.value)
+                    }
+                  />
+                </label>
                 {item.catalogueItemId && (
                   <small className="boq-catalogue-provenance">
                     Catalogue {item.catalogueItemId} · v{item.catalogueVersion} ·{" "}
@@ -798,7 +836,41 @@ export default function BOQEditor({
               </td>
 
               <td>
-                <button onClick={() => deleteItem(index)}>Delete</button>
+                <div className="boq-row-actions">
+                  <button
+                    type="button"
+                    className="button-quiet"
+                    aria-label={`Move item ${index + 1} up`}
+                    disabled={index === 0}
+                    onClick={() => moveItem(index, -1)}
+                  >
+                    Move up
+                  </button>
+                  <button
+                    type="button"
+                    className="button-quiet"
+                    aria-label={`Move item ${index + 1} down`}
+                    disabled={index === boq.length - 1}
+                    onClick={() => moveItem(index, 1)}
+                  >
+                    Move down
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const label = item.name?.trim() || `row ${index + 1}`;
+                      if (
+                        window.confirm(
+                          `Remove "${label}" from the current BOQ draft?`
+                        )
+                      ) {
+                        deleteItem(index);
+                      }
+                    }}
+                  >
+                    Delete
+                  </button>
+                </div>
               </td>
             </tr>
           ))}
@@ -807,7 +879,7 @@ export default function BOQEditor({
         </div>
 
         <div className="boq-section__footer">
-          <button className="button-secondary" onClick={addItem}>Add BOQ item <span aria-hidden="true">+</span></button>
+          <button type="button" className="button-secondary" onClick={addItem}>Add BOQ item <span aria-hidden="true">+</span></button>
         </div>
       </section>
     </>

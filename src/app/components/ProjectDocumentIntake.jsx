@@ -5,11 +5,13 @@ import {
   documentExtractionToInformationRecords,
   listInformationTaskRequirements,
 } from "../lib/intelligence/informationIntelligence";
+import { applyIfProjectSessionCurrent } from "../lib/projectSession";
 import { extractProjectDocument } from "../lib/intelligence/documentIngestion";
 import {
   listQsTaskCapabilities,
   processQsTask,
 } from "../lib/intelligence/qsTaskEngine";
+import { normalizeDocumentContext } from "../lib/intelligence/conversationDocumentContext";
 
 const MAX_SESSION_DOCUMENTS = 20;
 const MAX_SESSION_FILE_BYTES = 60 * 1024 * 1024;
@@ -19,10 +21,13 @@ export default function ProjectDocumentIntake({
   projectId = null,
   projectInformation = {},
   sessionKey = 0,
+  projectSessionIdentity,
+  getCurrentProjectSessionIdentity,
   onDocumentContextChange,
 }) {
   const [documents, setDocuments] = useState([]);
   const [mappings, setMappings] = useState({});
+  const [confirmedBlockIds, setConfirmedBlockIds] = useState([]);
   const [taskId, setTaskId] = useState("boq-preparation");
   const [visibleBlocks, setVisibleBlocks] = useState({});
   const [assessment, setAssessment] = useState(null);
@@ -43,17 +48,38 @@ export default function ProjectDocumentIntake({
     0
   );
 
-  const publishDocumentContext = (nextDocuments, status) => {
+  const publishDocumentContext = (
+    nextDocuments,
+    status,
+    nextMappings = mappings,
+    nextConfirmedBlockIds = confirmedBlockIds
+  ) => {
+    if (getCurrentProjectSessionIdentity() !== projectSessionIdentity) return;
     if (typeof onDocumentContextChange === "function") {
+      const confirmedIds = new Set(nextConfirmedBlockIds);
       onDocumentContextChange({
         sessionKey,
+        projectSessionIdentity,
         status,
-        documents: nextDocuments,
+        documents: nextDocuments.map((document) => ({
+          ...document,
+          userConfirmedBlocks: document.extractedContent
+            .filter((block) =>
+              confirmedIds.has(block.id) && Boolean(nextMappings[block.id])
+            )
+            .map((block) => ({
+              blockId: block.id,
+              fieldId: nextMappings[block.id],
+              sourceReference: block.sourceReference,
+              userConfirmationStatus: "confirmed-by-user",
+            })),
+        })),
       });
     }
   };
 
   const processFiles = async (files) => {
+    if (getCurrentProjectSessionIdentity() !== projectSessionIdentity) return;
     const remainingSlots = MAX_SESSION_DOCUMENTS - documents.length;
     if (files.length > remainingSlots) {
       setMessage(`Only ${remainingSlots} additional documents fit in this session.`);
@@ -69,32 +95,43 @@ export default function ProjectDocumentIntake({
     setMessage("");
     publishDocumentContext(documents, "processing");
     try {
-      const results = [];
-      for (const file of files) {
-        results.push(await extractProjectDocument(file));
-      }
-      const next = [...documents, ...results];
-      const status = results.every(({ extractionStatus }) =>
-        extractionStatus.startsWith("processed")
-      )
-        ? "available"
-        : "partially-extracted";
-      setDocuments(next);
-      publishDocumentContext(next, status);
-      setVisibleBlocks((current) => ({
-        ...current,
-        ...Object.fromEntries(results.map(({ documentId }) => [documentId, BLOCKS_PER_PAGE])),
-      }));
-      setAssessment(null);
-      setDocumentReview(null);
-      const processedCount = results.filter(({ extractionStatus }) =>
-        extractionStatus.startsWith("processed")
-      ).length;
-      const notProcessedCount = results.length - processedCount;
-      setMessage(
-        `${processedCount} document${processedCount === 1 ? "" : "s"} processed; ${notProcessedCount} could not be processed. Contents remain in this browser session only.`
+      const applied = await applyIfProjectSessionCurrent(
+        projectSessionIdentity,
+        getCurrentProjectSessionIdentity,
+        async () => {
+          const results = [];
+          for (const file of files) {
+            results.push(await extractProjectDocument(file));
+          }
+          return results;
+        },
+        (results) => {
+          const next = [...documents, ...results];
+          const status = results.every(({ extractionStatus }) =>
+            extractionStatus.startsWith("processed")
+          )
+            ? "available"
+            : "partially-extracted";
+          setDocuments(next);
+          publishDocumentContext(next, status);
+          setVisibleBlocks((current) => ({
+            ...current,
+            ...Object.fromEntries(results.map(({ documentId }) => [documentId, BLOCKS_PER_PAGE])),
+          }));
+          setAssessment(null);
+          setDocumentReview(null);
+          const processedCount = results.filter(({ extractionStatus }) =>
+            extractionStatus.startsWith("processed")
+          ).length;
+          const notProcessedCount = results.length - processedCount;
+          setMessage(
+            `${processedCount} document${processedCount === 1 ? "" : "s"} processed; ${notProcessedCount} could not be processed. Contents remain in this browser session only.`
+          );
+        }
       );
+      if (!applied) return;
     } catch (error) {
+      if (getCurrentProjectSessionIdentity() !== projectSessionIdentity) return;
       setMessage(
         `Document intake failed: ${
           error instanceof Error ? error.message : "Unknown processing error."
@@ -102,7 +139,9 @@ export default function ProjectDocumentIntake({
       );
       publishDocumentContext(documents, "failed");
     } finally {
-      setIsProcessing(false);
+      if (getCurrentProjectSessionIdentity() === projectSessionIdentity) {
+        setIsProcessing(false);
+      }
     }
   };
 
@@ -110,18 +149,19 @@ export default function ProjectDocumentIntake({
     const next = documents.filter(
       (document) => document.documentId !== documentId
     );
-    setDocuments(next);
-    publishDocumentContext(
-      next,
-      next.length > 0 ? "available" : "not-supplied"
-    );
-    setMappings((current) =>
-      Object.fromEntries(
-        Object.entries(current).filter(
-          ([blockId]) => !blockId.startsWith(`${documentId}:block:`)
-        )
+    const nextMappings = Object.fromEntries(
+      Object.entries(mappings).filter(
+        ([blockId]) => !blockId.startsWith(`${documentId}:block:`)
       )
     );
+    const nextConfirmedBlockIds = confirmedBlockIds.filter(
+      (blockId) => !blockId.startsWith(`${documentId}:block:`)
+    );
+    setDocuments(next);
+    setMappings(nextMappings);
+    setConfirmedBlockIds(nextConfirmedBlockIds);
+    publishDocumentContext(next, normalizeDocumentContext({ documents: next }).status,
+      nextMappings, nextConfirmedBlockIds);
     setVisibleBlocks((current) => {
       const next = { ...current };
       delete next[documentId];
@@ -134,6 +174,7 @@ export default function ProjectDocumentIntake({
   const clearDocuments = () => {
     setDocuments([]);
     setMappings({});
+    setConfirmedBlockIds([]);
     setVisibleBlocks({});
     setAssessment(null);
     setDocumentReview(null);
@@ -147,6 +188,7 @@ export default function ProjectDocumentIntake({
         fieldMappings: mappings,
         projectId,
         relatedTasks: [taskId],
+        confirmedBlockIds,
       })
     );
     const result = processQsTask({
@@ -314,10 +356,21 @@ export default function ProjectDocumentIntake({
                       <select
                         value={mappings[block.id] || ""}
                         onChange={(event) => {
-                          setMappings((current) => ({
-                            ...current,
+                          const nextMappings = {
+                            ...mappings,
                             [block.id]: event.target.value,
-                          }));
+                          };
+                          const nextConfirmedBlockIds = confirmedBlockIds.filter(
+                            (blockId) => blockId !== block.id
+                          );
+                          setMappings(nextMappings);
+                          setConfirmedBlockIds(nextConfirmedBlockIds);
+                          publishDocumentContext(
+                            documents,
+                            normalizeDocumentContext({ documents }).status,
+                            nextMappings,
+                            nextConfirmedBlockIds
+                          );
                           setAssessment(null);
                         }}
                       >
@@ -329,6 +382,30 @@ export default function ProjectDocumentIntake({
                         ))}
                       </select>
                     </label>
+                    {mappings[block.id] && (
+                      <label className="document-intake__confirmation">
+                        <input
+                          type="checkbox"
+                          checked={confirmedBlockIds.includes(block.id)}
+                          onChange={(event) => {
+                            const nextConfirmedBlockIds = event.target.checked
+                              ? [...confirmedBlockIds, block.id]
+                              : confirmedBlockIds.filter(
+                                  (blockId) => blockId !== block.id
+                                );
+                            setConfirmedBlockIds(nextConfirmedBlockIds);
+                            publishDocumentContext(
+                              documents,
+                              normalizeDocumentContext({ documents }).status,
+                              mappings,
+                              nextConfirmedBlockIds
+                            );
+                            setAssessment(null);
+                          }}
+                        />
+                        I confirm this extracted value for the selected requirement
+                      </label>
+                    )}
                   </div>
                 ))}
               {document.extractedContent.length >
@@ -401,6 +478,19 @@ export default function ProjectDocumentIntake({
                 {assessment.questions.map((question) => (
                   <li key={question.requirementId}>
                     {question.question} {question.consequence}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {assessment.userConfirmedInformation?.length > 0 && (
+            <>
+              <strong>Values confirmed by you for project use</strong>
+              <ul>
+                {assessment.userConfirmedInformation.map((record) => (
+                  <li key={record.id}>
+                    {record.description}: {String(record.value)} · confirmed by
+                    you; source remains not independently verified
                   </li>
                 ))}
               </ul>

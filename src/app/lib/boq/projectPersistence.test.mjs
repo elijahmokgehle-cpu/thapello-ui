@@ -6,6 +6,7 @@ import { buildSavedProjectSummary } from "./buildSavedProjectSummary.js";
 import {
   createBoqItem,
   normalizeBoqItem,
+  reorderBoqItems,
   updateBoqItem,
   validateBoqItems,
 } from "./boqItemContract.js";
@@ -13,6 +14,13 @@ import {
   buildProjectRecord,
   restoreProjectRecord,
 } from "./projectPersistence.js";
+import {
+  approveBoqVersion,
+  createBoqWorkflow,
+  issueBoqVersion,
+  markBoqReviewed,
+  submitBoqForReview,
+} from "./boqLifecycle.js";
 import { buildPricingRequest, getPricingRequest } from "./buildPricingRequest.js";
 import { calculateBoqTotals } from "./calculateBoqTotals.js";
 import {
@@ -52,6 +60,33 @@ test("canonical item edits update the pricing request without duplicate scope fi
   assert.equal("quantity" in edited, false);
 });
 
+test("reordering BOQ rows preserves each canonical item and its calculations", () => {
+  const first = createBoqItem({
+    id: "line-1",
+    name: "Concrete",
+    qty: 2,
+    unit: "m³",
+    pricingBasis: "manual",
+    manualRate: 10,
+  });
+  const second = createBoqItem({
+    id: "line-2",
+    name: "Roofing",
+    qty: 3,
+    unit: "m²",
+    pricingBasis: "manual",
+    manualRate: 20,
+  });
+  const reordered = reorderBoqItems([first, second], 1, 0);
+
+  assert.deepEqual(reordered.map(({ id }) => id), ["line-2", "line-1"]);
+  assert.deepEqual(
+    calculateBoqTotals(reordered).items.map(({ total }) => total),
+    [60, 20]
+  );
+  assert.throws(() => reorderBoqItems([first], 0, 1), /existing rows/);
+});
+
 test("manual and component pricing recalculate from inputs without compounding margin", () => {
   const manual = createBoqItem({
     name: "Manual item",
@@ -60,6 +95,47 @@ test("manual and component pricing recalculate from inputs without compounding m
     pricingBasis: "manual",
     manualRate: 100,
     marginPercent: 10,
+  });
+
+  test("BOQ exports include line number, section, notes, and calculated pricing status", () => {
+    const item = createBoqItem({
+      id: "line-1",
+      name: "Roof covering",
+      qty: 12,
+      unit: "m²",
+      sectionId: "roof",
+      notes: "Replace existing material.",
+      pricingBasis: "manual",
+      manualRate: 20,
+    });
+    const exportData = buildBoqExportData(
+      [item],
+      "R",
+      [{ id: "roof", label: "Roofing" }]
+    );
+
+    assert.deepEqual(exportData.rows, [[
+      1,
+      "Roofing",
+      "Roof covering",
+      12,
+      "m²",
+      "Replace existing material.",
+      "complete",
+      "R20.00",
+      "R240.00",
+    ]]);
+    assert.deepEqual(exportData.spreadsheetRows, [[
+      1,
+      "Roofing",
+      "Roof covering",
+      12,
+      "m²",
+      "Replace existing material.",
+      "complete",
+      20,
+      240,
+    ]]);
   });
   const components = createBoqItem({
     name: "Component item",
@@ -161,6 +237,81 @@ test("save and reopen preserve project and item inputs and recompute derived val
   assert.equal(reopened.boq[0].rate, 55.55555555555556);
   assert.equal(reopened.boq[0].total, 555.5555555555555);
   assert.equal(reopened.confirmedGrandTotal, record.confirmedGrandTotal);
+});
+
+test("saved projects retain a transferred conversation scope and its provenance", () => {
+  const scopeProvenance = {
+    value: "replace the roof covering",
+    source: "user-message",
+    sourceReference: null,
+    message: "Prepare a BOQ. Scope of work: replace the roof covering.",
+    userConfirmationStatus: "confirmed-by-user",
+    verificationStatus: "not-independently-verified",
+  };
+  const record = buildProjectRecord({
+    projectName: "Clinic",
+    scopeDescription: scopeProvenance.value,
+    scopeProvenance,
+  });
+  const reopened = restoreProjectRecord(
+    JSON.parse(JSON.stringify(record))
+  );
+
+  assert.equal(reopened.scopeDescription, scopeProvenance.value);
+  assert.deepEqual(reopened.scopeProvenance, scopeProvenance);
+});
+
+test("issued BOQ snapshots and version history survive project save and reopen", () => {
+  const item = createBoqItem({
+    id: "line-1",
+    name: "Roof covering",
+    qty: 12,
+    unit: "m²",
+    sectionId: "roof",
+    notes: "Measured from user-provided scope.",
+    pricingBasis: "manual",
+    manualRate: 20,
+  });
+  let nextId = 0;
+  const idFactory = () => `persist-${nextId++}`;
+  const options = { userId: "user-1", now: () => new Date("2026-03-20"), idFactory };
+  const draft = createBoqWorkflow({
+    ...options,
+    sections: [{ id: "roof", label: "Roofing" }],
+  });
+  const ready = submitBoqForReview(draft, options);
+  const reviewed = markBoqReviewed(ready, options);
+  const approved = approveBoqVersion(reviewed, { ...options, items: [item] });
+  const issued = issueBoqVersion(approved, {
+    ...options,
+    items: [item],
+    projectId: "project-1",
+    projectSnapshot: {
+      projectName: "Riverside Clinic",
+      currency: "R",
+    },
+  });
+  const record = buildProjectRecord({
+    projectName: "Riverside Clinic",
+    currency: "R",
+    userId: "user-1",
+    boq: [{ ...item, name: "Untrusted post-issue mutation" }],
+    boqWorkflow: issued,
+  });
+
+  assert.equal(record.boq[0].name, "Roof covering");
+  assert.equal(record.boq[0].total, undefined);
+  assert.equal(record.boqWorkflow.issuedVersions[0].items[0].total, undefined);
+
+  const reopened = restoreProjectRecord(JSON.parse(JSON.stringify(record)));
+  assert.equal(reopened.boq[0].name, "Roof covering");
+  assert.equal(reopened.boq[0].total, 240);
+  assert.equal(reopened.boqWorkflow.currentVersion.status, "issued");
+  assert.equal(
+    reopened.boqWorkflow.issuedVersions[0].projectSnapshot.projectName,
+    "Riverside Clinic"
+  );
+  assert.equal(reopened.boqWorkflow.events.at(-1).action, "issued");
 });
 
 test("legacy request fields migrate to item inputs and remain available as history", () => {

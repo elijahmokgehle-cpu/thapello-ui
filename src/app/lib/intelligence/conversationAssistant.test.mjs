@@ -1,0 +1,243 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  CONVERSATION_MODEL_PROVIDER_STATUS,
+  understandConversationIntent,
+} from "./conversationAssistant.js";
+import { submitConversationRequest } from "./conversationQsService.js";
+
+test("a QS definition receives a direct conversational explanation, not a task report", () => {
+  const result = submitConversationRequest({
+    text: "What is a Bill of Quantities and how does it help a small contractor price a house?",
+  });
+
+  assert.equal(result.intent.intentId, "general-qs-education");
+  assert.equal(result.understood, undefined);
+  assert.match(result.conversationResponse.message, /schedule of construction work items/i);
+  assert.match(result.conversationResponse.message, /tender review and cost tracking/i);
+  assert.equal(result.conversationResponse.evidenceClass, "general-construction-knowledge");
+});
+
+test("ambiguous PC and partial prime-cost questions request context instead of choosing a meaning", () => {
+  for (const text of ["What does PC mean?", "What is prime cost?"]) {
+    const result = submitConversationRequest({ text });
+    assert.equal(result.intent.route, "education");
+    assert.equal(result.intent.resolution, "ambiguous");
+    assert.match(result.conversationResponse.followUp, /context|contract|role|amount/i);
+  }
+});
+
+test("common rate-analysis phrasings route to the existing deterministic rate task", () => {
+  const requests = [
+    "Can you help me price this?",
+    "How much should I allow for this work?",
+    "What would be a reasonable rate?",
+    "What is the current market rate for concrete?",
+    "Can you break down the cost of this activity?",
+    "How do I build up a concrete rate?",
+  ];
+
+  for (const text of requests) {
+    const intent = understandConversationIntent({ text });
+    assert.equal(intent.intentId, "rate-analysis", text);
+    assert.equal(intent.route, "qs-task", text);
+  }
+});
+
+test("intent routing covers project, document, cost, risk, source, contract, VE and deliverable requests", () => {
+  const cases = [
+    ["Prepare a BOQ for a residential building.", "boq-preparation"],
+    ["Review the drawings and specifications for differences.", "document-project-information-analysis"],
+    ["Prepare a project cost estimate.", "cost-planning-estimating"],
+    ["Create a cost plan for the project.", "cost-planning-estimating"],
+    ["Identify commercial risks in the project.", "risk-identification"],
+    ["Find the current standard for this requirement.", "research-source-questions"],
+    ["How should I administer the JBCC contract?", "contract-commercial-management"],
+    ["Compare options in a value engineering review.", "value-engineering"],
+    ["What should I consider before building a small house?", "project-planning"],
+    ["Draft an assessment report.", "professional-deliverable"],
+    ["Prepare a project brief for this project.", "professional-deliverable"],
+    ["How do I place concrete?", "construction-technical-explanation"],
+  ];
+
+  for (const [text, expected] of cases) {
+    assert.equal(
+      understandConversationIntent({ text }).intentId,
+      expected,
+      text
+    );
+  }
+});
+
+test("mixed workflow requests are clarified before either workflow runs", () => {
+  const result = submitConversationRequest({
+    text: "Review tender documents for scope gaps.",
+  });
+
+  assert.equal(result.status, "clarification-required");
+  assert.match(result.conversationResponse.followUp, /outcome|which/i);
+  assert.equal(result.conversationResponse.evidenceClass, "intent-ambiguous");
+});
+
+test("BOQ follow-ups retain the task objective and use the latest message as the engine request", () => {
+  const first = submitConversationRequest({
+    text: "Help me prepare a BOQ for a residential building.",
+  });
+  const followUp = submitConversationRequest({
+    text: "What about roofing?",
+    conversationContext: first.conversationContext,
+  });
+
+  assert.equal(followUp.understood.taskId, "boq-preparation");
+  assert.equal(followUp.requested.text, "What about roofing?");
+  assert.match(followUp.conversationResponse.message, /roofing.*candidate for scope review/i);
+  assert.match(followUp.conversationResponse.followUp, /drawings or specifications for roofing/i);
+  assert.equal(
+    followUp.conversationContext.originalRequest,
+    "Help me prepare a BOQ for a residential building."
+  );
+  assert.equal(
+    followUp.conversationContext.history.at(-2).text,
+    "What about roofing?"
+  );
+  assert.equal(
+    followUp.conversationContext.history.at(-1).text,
+    followUp.conversationResponse.message
+  );
+});
+
+test("project facts are retained as user-provided and not independently verified", () => {
+  const result = submitConversationRequest({
+    text: "Help me prepare a BOQ for a residential house in Johannesburg, about 280 square metres.",
+  });
+  const context = result.conversationContext;
+
+  assert.equal(context.projectInformation.projectType, "Residential");
+  assert.equal(context.projectInformation.location, "Johannesburg");
+  assert.equal(context.projectInformation.area, "280");
+  assert.equal(context.projectFactLedger.location.status, "user-provided");
+  assert.equal(
+    context.projectFactLedger.location.verificationStatus,
+    "not-independently-verified"
+  );
+});
+
+test("blank form fields do not conflict with project facts supplied in the conversation", () => {
+  const result = submitConversationRequest({
+    text: "Help me prepare a BOQ for a residential house in Johannesburg.",
+    projectContext: {
+      projectType: "",
+      location: "",
+      area: "",
+    },
+  });
+
+  assert.equal(result.taskResult.understood.taskId, "boq-preparation");
+  assert.deepEqual(result.conversationContext.projectConflicts, []);
+  assert.equal(result.conversationContext.projectInformation.location, "Johannesburg");
+});
+
+test("a changed project detail is clarified instead of silently overriding project context", () => {
+  const result = submitConversationRequest({
+    text: "Prepare a BOQ for a house in Johannesburg.",
+    projectContext: { location: "Pretoria" },
+  });
+
+  assert.equal(result.understood, undefined);
+  assert.equal(result.conversationContext.projectInformation.location, undefined);
+  assert.deepEqual(
+    result.conversationContext.projectFactLedger.location.conflictingValues
+      .map(({ value }) => value),
+    ["Pretoria", "Johannesburg"]
+  );
+  assert.equal(result.conversationContext.projectConflicts[0].newValue, "Johannesburg");
+  assert.match(result.conversationResponse.followUp, /Pretoria.*Johannesburg/);
+});
+
+test("a task change clears task-specific answers but retains reusable project facts", () => {
+  const first = submitConversationRequest({
+    text: "Help me prepare a BOQ for a residential house in Johannesburg, about 280 square metres.",
+  });
+  const next = submitConversationRequest({
+    text: "Please analyse a contractor's tender quotation.",
+    conversationContext: {
+      ...first.conversationContext,
+      establishedAnswers: { scopeDescription: "House works" },
+    },
+  });
+
+  assert.equal(next.status, "unsupported");
+  assert.deepEqual(next.conversationContext.establishedAnswers, {});
+  assert.equal(next.conversationContext.projectInformation.area, "280");
+  assert.equal(next.conversationContext.projectInformation.location, "Johannesburg");
+});
+
+test("education and ambiguous requests do not silently replace the active task", () => {
+  const first = submitConversationRequest({ text: "Prepare a BOQ." });
+  const definition = submitConversationRequest({
+    text: "What is tender analysis?",
+    conversationContext: first.conversationContext,
+  });
+  assert.equal(definition.taskResult, null);
+  assert.equal(definition.conversationContext.taskId, "boq-preparation");
+  assert.equal(
+    definition.conversationContext.originalRequest,
+    "Prepare a BOQ."
+  );
+  assert.equal(
+    definition.conversationContext.latestStatus,
+    first.conversationContext.latestStatus
+  );
+
+  const ambiguous = submitConversationRequest({
+    text: "Review tender documents for scope gaps.",
+    conversationContext: definition.conversationContext,
+  });
+  assert.equal(ambiguous.status, "clarification-required");
+  assert.equal(ambiguous.conversationContext.taskId, "boq-preparation");
+  assert.equal(
+    ambiguous.conversationContext.originalRequest,
+    "Prepare a BOQ."
+  );
+});
+
+test("clarification questions are not repeated after already being asked", () => {
+  const first = submitConversationRequest({ text: "Prepare a BOQ." });
+  const second = submitConversationRequest({
+    text: "I don't have that information yet.",
+    conversationContext: first.conversationContext,
+  });
+
+  assert.ok(first.conversationResponse.followUp);
+  assert.notEqual(
+    second.conversationResponse.followUp,
+    first.conversationResponse.followUp
+  );
+});
+
+test("tender evaluation and current-source requests do not overstate available capability", () => {
+  const tender = submitConversationRequest({
+    text: "Compare the contractor quotations.",
+  });
+  assert.equal(tender.status, "unsupported");
+  assert.match(tender.conversationResponse.message, /does not yet normalize/i);
+  assert.doesNotMatch(tender.conversationResponse.message, /recommend(?:ation)? is/i);
+
+  const source = submitConversationRequest({
+    text: "Find the current standard for SANS 10400.",
+  });
+  assert.match(source.conversationResponse.message, /can't confirm|local registry/i);
+  assert.match(
+    source.conversationResponse.message,
+    /individual (?:source )?documents/i
+  );
+});
+
+test("provider status remains explicit and no model-generated result is implied", () => {
+  assert.equal(CONVERSATION_MODEL_PROVIDER_STATUS, "not-configured");
+  const result = submitConversationRequest({
+    text: "How do I build up a concrete rate?",
+  });
+  assert.equal(result.conversationResponse.generationMode, "deterministic");
+  assert.match(result.conversationResponse.message, /won't add live market prices/i);
+});

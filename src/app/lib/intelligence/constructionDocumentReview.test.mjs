@@ -82,8 +82,34 @@ test("reports possible numeric conflicts with both source locations and no selec
   assert.ok(conflict);
   assert.deepEqual(conflict.values, ["25 MPa", "30 MPa"]);
   assert.equal(conflict.sourceReferences.length, 2);
+  assert.deepEqual(
+    conflict.sourceReferences.map(({ documentId }) => documentId).sort(),
+    ["schedule-1", "spec-1"]
+  );
+  assert.equal(conflict.selectedSource, undefined);
+  assert.ok(conflict.sourceReferences.every(
+    ({ userConfirmationStatus }) => userConfirmationStatus === "unconfirmed"
+  ));
   assert.match(conflict.interpretation, /cannot determine which value is current or authoritative/i);
   assert.equal(review.summary.possibleConflictCount, 1);
+});
+
+test("does not invent conflicts for values outside the supported comparison patterns", () => {
+  const first = document("finish-1", "Hypothetical Finish Schedule.pdf", [
+    "Roof finish: Colorbond.",
+  ]);
+  const second = document("finish-2", "Hypothetical Specification.pdf", [
+    "Roof finish: Zincalume.",
+  ]);
+  const review = reviewConstructionDocuments({ documents: [first, second] });
+
+  assert.equal(
+    review.findings.some(({ kind }) => kind === "possible-conflict"),
+    false
+  );
+  assert.ok(review.limitations.some((limitation) =>
+    /not comprehensive cross-document reconciliation/i.test(limitation)
+  ));
 });
 
 test("extracts dimensions, qualifications, and named standards without calculating or verifying them", () => {

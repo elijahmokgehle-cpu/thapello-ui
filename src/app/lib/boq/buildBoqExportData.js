@@ -12,11 +12,17 @@ function formatAmount(value, currency) {
  * @param {string} currency
  * @returns {Object}
  */
-export function buildBoqExportData(items = [], currency = "") {
+export function buildBoqExportData(items = [], currency = "", sections = []) {
+  const sectionLabels = new Map(
+    (Array.isArray(sections) ? sections : []).map(({ id, label }) => [
+      id,
+      label,
+    ])
+  );
   const totals = calculateBoqTotals(
     Array.isArray(items) ? items.map(normalizeBoqItem) : []
   );
-  const rows = totals.items.map((item) => {
+  const rows = totals.items.map((item, index) => {
     const confirmed = item.pricingStatus === "complete";
     const candidate =
       item.pricingStatus !== "invalid" &&
@@ -24,11 +30,17 @@ export function buildBoqExportData(items = [], currency = "") {
     const lineCandidate =
       item.pricingStatus !== "invalid" &&
       Number.isFinite(item.provisionalTotal);
+    const section = item.sectionId
+      ? sectionLabels.get(item.sectionId) || `Unregistered section (${item.sectionId})`
+      : "Unassigned";
 
     return [
+      index + 1,
+      section,
       item.name || "Unnamed item",
       item.qty ?? "Not available",
       item.unit || "Not available",
+      item.notes ?? item.customNote ?? "",
       item.pricingStatus,
       confirmed
         ? formatAmount(item.rate, currency)
@@ -42,13 +54,19 @@ export function buildBoqExportData(items = [], currency = "") {
           : "Not available",
     ];
   });
-  const spreadsheetRows = totals.items.map((item) => {
+  const spreadsheetRows = totals.items.map((item, index) => {
     const confirmed = item.pricingStatus === "complete";
     const candidate = item.pricingStatus !== "invalid";
+    const section = item.sectionId
+      ? sectionLabels.get(item.sectionId) || `Unregistered section (${item.sectionId})`
+      : "Unassigned";
     return [
+      index + 1,
+      section,
       item.name || "Unnamed item",
       item.qty ?? "Not available",
       item.unit || "Not available",
+      item.notes ?? item.customNote ?? "",
       item.pricingStatus,
       confirmed && Number.isFinite(item.rate)
         ? item.rate

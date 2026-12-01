@@ -86,6 +86,17 @@ function blockCategories(text) {
     : [{ id: "general-document-content", label: "Other extracted content" }];
 }
 
+function userConfirmationForBlock(document, block) {
+  return (document.userConfirmedBlocks || []).some(
+    (confirmation) =>
+      confirmation.blockId === block.id &&
+      confirmation.sourceReference === block.sourceReference &&
+      confirmation.userConfirmationStatus === "confirmed-by-user"
+  )
+    ? "confirmed-by-user"
+    : "unconfirmed";
+}
+
 function dimensionValues(text) {
   return [...text.matchAll(DIMENSION_PATTERN)].map((match) => {
     const amount = Number(match[3]);
@@ -119,6 +130,7 @@ function extractComparableValues(documents) {
           value: `${match[1]} MPa`,
           documentId: document.documentId,
           filename: document.originalFilename,
+          userConfirmationStatus: userConfirmationForBlock(document, block),
           sourceReference: block.sourceReference,
           comparisonValue: `${match[1]} MPa`,
         });
@@ -128,6 +140,7 @@ function extractComparableValues(documents) {
           ...dimension,
           documentId: document.documentId,
           filename: document.originalFilename,
+          userConfirmationStatus: userConfirmationForBlock(document, block),
           sourceReference: block.sourceReference,
         });
       }
@@ -162,8 +175,10 @@ function possibleConflicts(documents) {
       values: [...new Set(sources.map(({ value }) => value))],
       comparisonValues: [...comparisonValues],
       sourceReferences: sources.map((source) => ({
+        documentId: source.documentId,
         filename: source.filename,
         sourceReference: source.sourceReference,
+        userConfirmationStatus: source.userConfirmationStatus,
       })),
       evidenceStatus: "extracted-unverified",
       interpretation:
@@ -317,6 +332,7 @@ export function reviewConstructionDocuments({
           filename: document.originalFilename || "Unnamed document",
           text: block.text,
           sourceReference: block.sourceReference || null,
+          userConfirmationStatus: userConfirmationForBlock(document, block),
           evidenceStatus: "extracted-unverified",
           extractionKind: block.kind || "unknown",
         });
@@ -395,7 +411,8 @@ export function reviewConstructionDocuments({
     limitations: [
       "Text categorisation, document-purpose labels, ambiguity cues, scope qualifications, dimensional candidates, named references, and possible conflicts are rule-based review aids, not verified project facts or professional conclusions.",
       "A category with no extracted statements is not proof that the corresponding work or information is absent from the project.",
-      "Only supported text patterns are checked for possible conflicts; unrecognised conflicts may remain.",
+      "Possible-conflict detection covers only supported text patterns, including selected concrete-strength and element-dimension values. It is not comprehensive cross-document reconciliation; unrecognised conflicts may remain.",
+      "No uploaded document is assumed to be current, approved, contractually authoritative, or more authoritative because it was uploaded later. Conflicts remain unresolved.",
       "Document and task review does not calculate quantities, rates, or measured results.",
       ...(reviewedDocuments.some(({ format }) => format === "xlsx")
         ? ["XLSX content is not interpreted while the workbook parser security risk remains unresolved."]

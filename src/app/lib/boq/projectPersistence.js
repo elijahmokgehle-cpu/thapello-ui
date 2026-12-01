@@ -3,6 +3,10 @@ import {
   normalizeBoqItem,
   serializeBoqItems,
 } from "./boqItemContract.js";
+import {
+  getCurrentIssuedBoqVersion,
+  normalizeBoqWorkflow,
+} from "./boqLifecycle.js";
 
 export const PROJECT_SCHEMA_VERSION = 2;
 
@@ -18,15 +22,20 @@ function normalizeItems(items) {
  * @returns {Object}
  */
 export function buildProjectRecord(project = {}) {
-  const items = normalizeItems(project.boq);
+  const boqWorkflow = normalizeBoqWorkflow(project.boqWorkflow);
+  const issuedVersion = getCurrentIssuedBoqVersion(boqWorkflow);
+  const items = normalizeItems(issuedVersion?.items ?? project.boq);
   const totals = calculateBoqTotals(items);
-  return {
+  const record = {
     ...project,
     projectSchemaVersion: PROJECT_SCHEMA_VERSION,
     boq: serializeBoqItems(items),
     confirmedGrandTotal: totals.confirmedGrandTotal,
     grandTotal: totals.confirmedGrandTotal,
   };
+  if (boqWorkflow) record.boqWorkflow = boqWorkflow;
+  else delete record.boqWorkflow;
+  return record;
 }
 
 /**
@@ -38,8 +47,11 @@ export function buildProjectRecord(project = {}) {
  * @returns {Object}
  */
 export function restoreProjectRecord(project = {}) {
-  const hasSavedBoq = Array.isArray(project.boq);
-  const items = normalizeItems(project.boq);
+  const boqWorkflow = normalizeBoqWorkflow(project.boqWorkflow);
+  const issuedVersion = getCurrentIssuedBoqVersion(boqWorkflow);
+  const savedItems = issuedVersion?.items ?? project.boq;
+  const hasSavedBoq = Array.isArray(savedItems);
+  const items = normalizeItems(savedItems);
   const totals = calculateBoqTotals(items);
   const restored = {
     ...project,
@@ -52,8 +64,9 @@ export function restoreProjectRecord(project = {}) {
     confirmedGrandTotal: totals.confirmedGrandTotal,
     boqClassification: totals.classification,
   };
+  if (boqWorkflow) restored.boqWorkflow = boqWorkflow;
 
-  if (hasSavedBoq && project.boq.length > 0) {
+  if (hasSavedBoq && savedItems.length > 0) {
     restored.grandTotal = totals.confirmedGrandTotal;
   }
   return restored;

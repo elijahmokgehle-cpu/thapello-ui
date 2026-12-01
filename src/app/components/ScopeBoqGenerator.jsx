@@ -9,6 +9,7 @@ export default function ScopeBoqGenerator({
   onAddSuggestions,
   onScopeChange,
   scopeDescription = "",
+  scopeProvenance = null,
   suggestionsResult,
   onAnalyzeScope,
   isAnalyzing = false,
@@ -120,6 +121,23 @@ export default function ScopeBoqGenerator({
         rows={4}
         placeholder="For example: Construct a three-bedroom residential house, including a reinforced concrete frame. Or: Renovate the house with new floor tiling, plastering and painting."
       />
+      {scopeProvenance?.value === scopeDescription && (
+        <div className="scope-generator__provenance" role="note">
+          <p>
+            This scope was confirmed by you in the conversation. It has not been
+            independently verified.
+            {scopeProvenance.sourceReference && (
+              <> Source reference: {scopeProvenance.sourceReference}.</>
+            )}
+          </p>
+          {scopeProvenance.message && (
+            <details>
+              <summary>View the original conversation statement</summary>
+              <p>{scopeProvenance.message}</p>
+            </details>
+          )}
+        </div>
+      )}
       <div className="scope-generator__actions">
         <button
           type="button"

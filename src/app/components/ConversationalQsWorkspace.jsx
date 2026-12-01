@@ -2,7 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { submitConversationRequest } from "../lib/intelligence/conversationQsService";
-import { createConversationContext } from "../lib/intelligence/conversationContinuity";
+import {
+  confirmProjectFact,
+  createConversationContext,
+} from "../lib/intelligence/conversationContinuity";
+import { detectConversationExportFormats } from "../lib/intelligence/conversationExportFormats";
+import { buildConversationReport } from "../lib/intelligence/conversationReportModel";
+import { getConfirmedBoqScopeHandoff } from "../lib/boq/conversationScopeHandoff";
 
 const STARTERS = [
   "Help me prepare a BOQ for a residential building.",
@@ -11,6 +17,8 @@ const STARTERS = [
   "Review missing information in my project.",
   "Help me understand the requirements for a construction cost assessment.",
 ];
+
+const NOOP = () => {};
 
 function hasItems(value) {
   return Array.isArray(value) && value.length > 0;
@@ -195,11 +203,302 @@ function ResultDetails({ result }) {
   );
 }
 
+function statusDescription(status) {
+  const labels = {
+    "request-information": "Waiting for project details",
+    qualified: "Provisional review",
+    unsupported: "Workflow not available",
+    "invalid-input": "Input needs correction",
+    "clarification-required": "Clarification needed",
+    "conversational-response": "Conversation",
+  };
+  return labels[status] || "In progress";
+}
+
+function ConversationResponse({
+  turn,
+  onConfirmProjectFact,
+  onHandoffConfirmedScope,
+}) {
+  const response = turn.conversationResponse;
+  if (!response) return null;
+
+  const facts = Object.entries(turn.projectFactLedger || {});
+  const scopeHandoff = getConfirmedBoqScopeHandoff(turn);
+  return (
+    <article className="conversation-turn__response conversation-assistant-message">
+      <p className="conversation-assistant-message__text">{response.message}</p>
+      {response.followUp && (
+        <p className="conversation-assistant-message__follow-up">
+          {response.followUp}
+        </p>
+      )}
+      {scopeHandoff && onHandoffConfirmedScope && (
+        <button
+          type="button"
+          className="button-secondary"
+          onClick={() => onHandoffConfirmedScope(scopeHandoff)}
+        >
+          Use confirmed scope in the BOQ workspace
+        </button>
+      )}
+      {facts.length > 0 && (
+        <details className="conversation-context-details">
+          <summary>Project details used in this conversation</summary>
+          <ul>
+            {facts.map(([field, fact]) => (
+              <li key={field}>
+                <strong>{field.replace(/([a-z])([A-Z])/g, "$1 $2")}:</strong>{" "}
+                {String(fact.value ?? "")}
+                <span>
+                  {" "}· {fact.source === "project-context" ? "project details" : "conversation"}
+                  {" "}· {fact.status === "user-corrected"
+                    ? "corrected by you"
+                    : fact.status === "conflicting-user-statement"
+                      ? "conflicting; needs confirmation"
+                      : fact.userConfirmationStatus === "confirmed-by-user"
+                        ? "confirmed by you; not independently verified"
+                        : "supplied by you; not yet confirmed"}
+                </span>
+                {fact.userConfirmationStatus !== "confirmed-by-user" &&
+                  fact.status !== "conflicting-user-statement" && (
+                    <button
+                      type="button"
+                      className="button-quiet"
+                      onClick={() => onConfirmProjectFact(field)}
+                    >
+                      Confirm for project use
+                    </button>
+                  )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {turn.result?.taskResult && (
+        <details className="conversation-assessment-details">
+          <summary>QS assessment details</summary>
+          <ResultDetails result={turn.result.taskResult} />
+        </details>
+      )}
+    </article>
+  );
+}
+
+function DocumentFormatIcon({ format }) {
+  const label = format === "pdf" ? "PDF" : format === "excel" ? "XLSX" : "FILE";
+  return (
+    <svg
+      className="conversation-document-card__icon"
+      viewBox="0 0 48 56"
+      role="img"
+      aria-label={`${label} document`}
+    >
+      <path d="M8 2h21l11 11v39a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z" />
+      <path d="M29 2v11h11" />
+      <rect x="7" y="31" width="34" height="14" rx="2" />
+      <text x="24" y="41" textAnchor="middle">{label}</text>
+    </svg>
+  );
+}
+
+function DocumentAttachmentCard({ artifact }) {
+  const label = artifact.format === "excel" ? "Excel" : "PDF";
+  return (
+    <article className="conversation-document-card">
+      <DocumentFormatIcon format={artifact.format} />
+      <div className="conversation-document-card__details">
+        <strong>{artifact.filename}</strong>
+        <span>{label} document</span>
+        {artifact.projectName && (
+          <span>Project: {artifact.projectName}</span>
+        )}
+        <span className="conversation-document-card__status">Ready to download</span>
+      </div>
+      <a
+        className="button-secondary"
+        href={artifact.url}
+        download={artifact.filename}
+        aria-label={`Download ${artifact.filename}`}
+      >
+        Download {label}
+      </a>
+    </article>
+  );
+}
+
+function DocumentExportResponse({ turn, onRequestFormat }) {
+  const statusLabels = {
+    processing: "Preparing export",
+    "awaiting-acknowledgement": "Acknowledgement required",
+    preview: "Draft preview",
+    "needs-information": "Information required",
+    ready: "Documents ready",
+    partial: "Partial export",
+    failed: "Export failed",
+    cancelled: "Export cancelled",
+  };
+  const errors = turn.exportErrors || [];
+  const attachments = turn.attachments || [];
+  const report = turn.reportModel;
+  const requestedFormats = (turn.exportFormats || [])
+    .map((format) => format === "excel" ? "Excel" : "PDF")
+    .join(" and ");
+  const isAcknowledging = turn.status === "awaiting-acknowledgement";
+  const availableFormats = turn.exportFormats?.length
+    ? turn.exportFormats
+    : ["pdf", "excel"];
+
+  return (
+    <article className="conversation-turn__response conversation-document-response">
+      <div className="conversation-result__header">
+        <div>
+          <span className="conversation-result__status">
+            {statusLabels[turn.status] || "Document delivery"}
+          </span>
+          <h3>{report?.title || "Document delivery"}</h3>
+        </div>
+        <span className="conversation-result__coverage">
+          {requestedFormats || "Review before export"}
+        </span>
+      </div>
+      {turn.conversationResponse?.message && (
+        <p role="status">{turn.conversationResponse.message}</p>
+      )}
+      {turn.status === "processing" && (
+        <p role="status">Preparing a preview from the current project and QS information.</p>
+      )}
+      {isAcknowledging && (
+        <p role="status">
+          Review the preview and accept the export acknowledgement. A file will
+          appear here only after generation succeeds.
+        </p>
+      )}
+      {turn.status === "ready" && (
+        <p role="status">
+          The document was generated from this preview using Thapello&apos;s
+          existing PDF or Excel utilities.
+        </p>
+      )}
+      {turn.includeRateAnalysisNotice && (
+        <p className="conversation-result__notice">
+          The existing export is a BOQ report with item rates and totals; it
+          does not create a separate detailed component rate-build-up report.
+        </p>
+      )}
+      {turn.status === "partial" && (
+        <p role="status">
+          Available files are attached below. The failed format is identified
+          with its reason.
+        </p>
+      )}
+      {turn.status === "cancelled" && (
+        <p role="status">No document was generated or downloaded.</p>
+      )}
+      {report?.sections?.map((reportSection) => (
+        <details
+          className="conversation-report-preview__section"
+          key={reportSection.title}
+        >
+          <summary>
+            {reportSection.title} · {reportSection.items.length}
+          </summary>
+          <ul>
+            {reportSection.items.slice(0, 5).map((entry, index) => (
+              <li key={`${reportSection.title}-${index}`}>
+                <strong>{entry.label}</strong>: {entry.value}
+                {(entry.evidenceClass || entry.verificationStatus || entry.sourceReference) && (
+                  <small>
+                    {[
+                      entry.evidenceClass,
+                      entry.userConfirmationStatus,
+                      entry.verificationStatus,
+                      entry.sourceReference,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </small>
+                )}
+              </li>
+            ))}
+          </ul>
+          {reportSection.items.length > 5 && (
+            <p>
+              Preview shows 5 of {reportSection.items.length} entries. Exported
+              files include the complete section.
+            </p>
+          )}
+        </details>
+      ))}
+      {report?.limitations?.length > 0 && (
+        <details className="conversation-report-preview__section">
+          <summary>Limitations and review notes · {report.limitations.length}</summary>
+          <ul>
+            {report.limitations.map((limitation, index) => (
+              <li key={`report-limitation-${index}`}>{limitation}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {report?.available &&
+        !isAcknowledging &&
+        ["preview", "cancelled", "failed", "partial"].includes(turn.status) && (
+        <div className="conversation-report-preview__actions">
+          {availableFormats.map((format) => {
+            const label = format === "excel" ? "Excel" : "PDF";
+            return (
+              <button
+                type="button"
+                className="button-secondary"
+                key={format}
+                disabled={turn.status === "processing"}
+                onClick={() => onRequestFormat(turn.id, [format])}
+              >
+                Review and export {label}
+              </button>
+            );
+          })}
+          {turn.exportFormats?.length > 1 && (
+            <button
+              type="button"
+              className="button-primary"
+              disabled={turn.status === "processing"}
+              onClick={() => onRequestFormat(turn.id, turn.exportFormats)}
+            >
+              Review and export both
+            </button>
+          )}
+        </div>
+      )}
+      {turn.error && <p className="conversation-workspace__error" role="alert">{turn.error}</p>}
+      {errors.map((error, index) => (
+        <p className="conversation-workspace__error" role="alert" key={`${error.format}-${index}`}>
+          {error.format === "excel" ? "Excel" : error.format === "pdf" ? "PDF" : "Document"} export failed: {error.message}
+        </p>
+      ))}
+      {attachments.length > 0 && (
+        <div className="conversation-document-cards" aria-label="Generated documents">
+          {attachments.map((artifact) => (
+            <DocumentAttachmentCard
+              key={`${artifact.format}-${artifact.filename}`}
+              artifact={artifact}
+            />
+          ))}
+        </div>
+      )}
+    </article>
+  );
+}
+
 export default function ConversationalQsWorkspace({
   projectContext,
   existingItems,
   documentContext,
   projectKey,
+  onRequestExport,
+  onConversationContextChange = NOOP,
+  onOpenBoqWorkspace,
+  onHandoffConfirmedScope,
 }) {
   const [request, setRequest] = useState("");
   const [turns, setTurns] = useState([]);
@@ -209,17 +508,58 @@ export default function ConversationalQsWorkspace({
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState("");
   const inputRef = useRef(null);
+  const historyRef = useRef(null);
+  const shouldAutoScrollRef = useRef(false);
+  const attachmentUrlsRef = useRef(new Set());
+  const turnSequenceRef = useRef(0);
   const previousProjectKey = useRef(projectKey);
+
+  useEffect(() => () => {
+    for (const url of attachmentUrlsRef.current) {
+      URL.revokeObjectURL(url);
+    }
+    attachmentUrlsRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    onConversationContextChange(conversationContext);
+  }, [conversationContext, onConversationContextChange]);
 
   useEffect(() => {
     if (previousProjectKey.current !== projectKey) {
       previousProjectKey.current = projectKey;
+      for (const url of attachmentUrlsRef.current) {
+        URL.revokeObjectURL(url);
+      }
+      attachmentUrlsRef.current.clear();
       setTurns([]);
       setConversationContext(createConversationContext());
       setRequest("");
       setError("");
     }
   }, [projectKey]);
+
+  useEffect(() => {
+    if (!shouldAutoScrollRef.current || turns.length === 0) return undefined;
+
+    const newestTurn = turns[turns.length - 1];
+    const frame = window.requestAnimationFrame(() => {
+      if (!shouldAutoScrollRef.current || !historyRef.current) return;
+      historyRef.current.scrollTo({
+        top: historyRef.current.scrollHeight,
+        behavior: "smooth",
+      });
+      if (
+        !isProcessing &&
+        newestTurn.status !== "processing" &&
+        newestTurn.status !== "awaiting-acknowledgement"
+      ) {
+        shouldAutoScrollRef.current = false;
+      }
+    });
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [turns, isProcessing]);
 
   const submitRequest = async (text) => {
     const trimmed = text.trim();
@@ -230,7 +570,26 @@ export default function ConversationalQsWorkspace({
     }
 
     setError("");
+    setRequest("");
     setIsProcessing(true);
+    const id = `turn-${turnSequenceRef.current++}`;
+    const exportFormats = detectConversationExportFormats(trimmed);
+    shouldAutoScrollRef.current = true;
+    setTurns((current) => [
+      ...current,
+      {
+        id,
+        request: trimmed,
+        result: null,
+        status: "processing",
+        exportFormats,
+        includeRateAnalysisNotice:
+          /\b(?:rate analysis|rate build[- ]?up)\b/i.test(trimmed),
+        exportErrors: [],
+        attachments: [],
+      },
+    ]);
+
     try {
       await Promise.resolve();
       const result = submitConversationRequest({
@@ -243,34 +602,185 @@ export default function ConversationalQsWorkspace({
       if (result.conversationContext) {
         setConversationContext(result.conversationContext);
       }
-      setTurns((current) => [
-        ...current,
-        { id: `${Date.now()}-${current.length}`, request: trimmed, result },
-      ]);
-      setRequest("");
+      const reportModel = buildConversationReport({
+        text: trimmed,
+        projectContext,
+        existingItems,
+        documentContext,
+        conversationContext: result.conversationContext || conversationContext,
+        result,
+        exportFormats,
+      });
+      if (reportModel) {
+        const reportResponse = {
+          message: reportModel.summary,
+          followUp: reportModel.followUp,
+          evidenceClass: reportModel.available
+            ? "deterministic-project-report"
+            : "missing-information",
+          intentId: result.intent?.intentId || "professional-deliverable",
+          generationMode: "deterministic",
+        };
+        setTurns((current) =>
+          current.map((turn) =>
+            turn.id === id
+              ? {
+                  ...turn,
+                  result,
+                  reportModel,
+                  conversationResponse: reportResponse,
+                  projectFactLedger:
+                    result.conversationContext?.projectFactLedger || {},
+                  status: reportModel.available ? "preview" : "needs-information",
+                }
+              : turn
+          )
+        );
+        return;
+      }
+
+      setTurns((current) =>
+        current.map((turn) =>
+          turn.id === id
+            ? {
+                ...turn,
+                result,
+                conversationResponse: result.conversationResponse,
+                projectFactLedger:
+                  result.conversationContext?.projectFactLedger || {},
+                status: "ready",
+              }
+            : turn
+        )
+      );
     } catch (processingError) {
-      setError(
+      const message =
         processingError instanceof Error
           ? `Unable to process the request: ${processingError.message}`
-          : "Unable to process the request."
+          : "Unable to process the request.";
+      setTurns((current) =>
+        current.map((turn) =>
+          turn.id === id
+            ? { ...turn, status: "failed", error: message }
+            : turn
+        )
       );
     } finally {
       setIsProcessing(false);
     }
   };
 
+  const requestReportExport = async (turnId, formats) => {
+    const turn = turns.find((entry) => entry.id === turnId);
+    if (!turn?.reportModel?.available || !Array.isArray(formats) || formats.length === 0) {
+      return;
+    }
+
+    setTurns((current) =>
+      current.map((entry) =>
+        entry.id === turnId
+          ? {
+              ...entry,
+              exportFormats: formats,
+              exportErrors: [],
+              status: "awaiting-acknowledgement",
+            }
+          : entry
+      )
+    );
+
+    try {
+      const exportResult = onRequestExport
+        ? await onRequestExport(formats, turn.reportModel)
+        : {
+            artifacts: [],
+            errors: [{
+              format: "document",
+              message: "Document export is unavailable in this workspace.",
+            }],
+            cancelled: false,
+          };
+      const exportErrors = Array.isArray(exportResult?.errors)
+        ? exportResult.errors
+        : [];
+      const artifacts = Array.isArray(exportResult?.artifacts)
+        ? exportResult.artifacts
+        : [];
+      const attachments = artifacts.map((artifact) => {
+        if (!(artifact.blob instanceof Blob) || !artifact.filename) {
+          throw new Error("The document generator returned an invalid attachment.");
+        }
+        const url = URL.createObjectURL(artifact.blob);
+        attachmentUrlsRef.current.add(url);
+        return { ...artifact, url };
+      });
+      const status = exportResult?.cancelled
+        ? "cancelled"
+        : attachments.length > 0 && exportErrors.length > 0
+          ? "partial"
+          : attachments.length > 0
+            ? "ready"
+            : "failed";
+      setTurns((current) =>
+        current.map((entry) =>
+          entry.id === turnId
+            ? {
+                ...entry,
+                status,
+                exportErrors,
+                attachments: [...(entry.attachments || []), ...attachments],
+              }
+            : entry
+        )
+      );
+    } catch (exportError) {
+      setTurns((current) =>
+        current.map((entry) =>
+          entry.id === turnId
+            ? {
+                ...entry,
+                status: "failed",
+                error:
+                  exportError instanceof Error
+                    ? exportError.message
+                    : "The document could not be generated.",
+              }
+            : entry
+        )
+      );
+    }
+  };
+
   const clearConversation = () => {
+    for (const url of attachmentUrlsRef.current) {
+      URL.revokeObjectURL(url);
+    }
+    attachmentUrlsRef.current.clear();
     setTurns([]);
     setConversationContext(createConversationContext());
     setRequest("");
     setError("");
   };
 
+  const handleConfirmProjectFact = (field) => {
+    const updatedContext = confirmProjectFact(conversationContext, field);
+    setConversationContext(updatedContext);
+    setTurns((current) =>
+      current.map((turn) => ({
+        ...turn,
+        projectFactLedger: {
+          ...(turn.projectFactLedger || {}),
+          [field]: updatedContext.projectFactLedger[field],
+        },
+      }))
+    );
+  };
+
   return (
     <section className="conversation-workspace" aria-labelledby="conversation-title">
       <div className="conversation-workspace__heading">
         <div>
-          <span className="section-kicker">Thapello assistant / Deterministic QS engine</span>
+          <span className="section-kicker">Thapello / QS conversation</span>
           <h2 id="conversation-title">What would you like to do?</h2>
         </div>
         {turns.length > 0 && (
@@ -280,8 +790,8 @@ export default function ConversationalQsWorkspace({
         )}
       </div>
       <p className="conversation-workspace__intro">
-        Describe a scope, BOQ, measurement, cost or document-review task.
-        Results are based on the current project context and supported QS rules.
+        Ask a QS question or describe a project task. Replies use the local
+        glossary and supported QS checks; no external model is connected.
       </p>
       {conversationContext.taskId && (
         <div className="conversation-task-state" aria-live="polite">
@@ -291,13 +801,22 @@ export default function ConversationalQsWorkspace({
           </div>
           <div>
             <span>Status</span>
-            <strong>{conversationContext.latestStatus || "In progress"}</strong>
+            <strong>{statusDescription(conversationContext.latestStatus)}</strong>
           </div>
           {conversationContext.outstandingQuestions.length > 0 && (
             <div>
               <span>Outstanding clarifications</span>
               <strong>{conversationContext.outstandingQuestions.length}</strong>
             </div>
+          )}
+          {onOpenBoqWorkspace && (
+            <button
+              type="button"
+              className="button-secondary"
+              onClick={onOpenBoqWorkspace}
+            >
+              Open optional BOQ workspace
+            </button>
           )}
         </div>
       )}
@@ -317,6 +836,85 @@ export default function ConversationalQsWorkspace({
             : ""}
         </p>
       )}
+
+      <div
+        className={`conversation-history${turns.length === 0 ? " conversation-history--empty" : ""}`}
+        ref={historyRef}
+        role={turns.length > 0 ? "log" : undefined}
+        aria-label="Conversation history"
+        aria-live={turns.length > 0 ? "polite" : "off"}
+        aria-relevant="additions text"
+        onWheel={(event) => {
+          if (event.deltaY < 0) shouldAutoScrollRef.current = false;
+        }}
+        onTouchStart={() => {
+          shouldAutoScrollRef.current = false;
+        }}
+        onPointerDown={() => {
+          shouldAutoScrollRef.current = false;
+        }}
+        onKeyDown={(event) => {
+          if (["ArrowUp", "Home", "PageUp"].includes(event.key)) {
+            shouldAutoScrollRef.current = false;
+          }
+        }}
+        tabIndex={turns.length > 0 ? 0 : undefined}
+      >
+        {turns.length === 0 && (
+          <div className="conversation-starters" aria-label="Suggested requests">
+            {STARTERS.map((starter) => (
+              <button
+                type="button"
+                key={starter}
+                onClick={() => void submitRequest(starter)}
+                disabled={isProcessing}
+              >
+                {starter}
+              </button>
+            ))}
+          </div>
+        )}
+        {turns.map((turn) => (
+          <div className="conversation-turn" key={turn.id}>
+            <article className="conversation-turn__user">
+              <span>You</span>
+              <p>{turn.request}</p>
+            </article>
+            {turn.reportModel || turn.exportFormats.length > 0 ? (
+              <DocumentExportResponse
+                turn={turn}
+                onRequestFormat={requestReportExport}
+              />
+            ) : turn.error ? (
+              <article className="conversation-turn__response" role="alert">
+                <span className="conversation-result__status">Response unavailable</span>
+                <p className="conversation-workspace__error">{turn.error}</p>
+              </article>
+            ) : turn.conversationResponse ? (
+              <ConversationResponse
+                turn={turn}
+                onConfirmProjectFact={handleConfirmProjectFact}
+                onHandoffConfirmedScope={onHandoffConfirmedScope}
+              />
+            ) : turn.result ? (
+              <ConversationResponse
+                turn={turn}
+                onConfirmProjectFact={handleConfirmProjectFact}
+                onHandoffConfirmedScope={onHandoffConfirmedScope}
+              />
+            ) : (
+              <article className="conversation-turn__response" role="status">
+                <span className="conversation-result__status">Preparing a response</span>
+                <p className="conversation-workspace__loading">
+                  Checking the request against this conversation and the available QS workflows…
+                </p>
+              </article>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {error && <p className="conversation-workspace__error" role="alert">{error}</p>}
 
       <form
         className="conversation-workspace__form"
@@ -343,38 +941,6 @@ export default function ConversationalQsWorkspace({
           {isProcessing ? "Processing..." : "Submit request"}
         </button>
       </form>
-
-      {error && <p className="conversation-workspace__error" role="alert">{error}</p>}
-      {isProcessing && <p className="conversation-workspace__loading" role="status">Assessing the request...</p>}
-
-      {turns.length === 0 && (
-        <div className="conversation-starters" aria-label="Suggested requests">
-          {STARTERS.map((starter) => (
-            <button
-              type="button"
-              key={starter}
-              onClick={() => void submitRequest(starter)}
-              disabled={isProcessing}
-            >
-              {starter}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {turns.length > 0 && (
-        <div className="conversation-turns" aria-live="polite">
-          {turns.map((turn) => (
-            <div className="conversation-turn" key={turn.id}>
-              <article className="conversation-turn__user">
-                <span>You</span>
-                <p>{turn.request}</p>
-              </article>
-              <ResultDetails result={turn.result} />
-            </div>
-          ))}
-        </div>
-      )}
     </section>
   );
 }

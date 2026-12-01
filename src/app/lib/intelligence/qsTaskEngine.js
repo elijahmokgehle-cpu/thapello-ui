@@ -1270,7 +1270,15 @@ export function processQsTask(input = {}) {
     ]);
   }
 
+  const projectFactLedger = isObject(input.projectFactLedger)
+    ? input.projectFactLedger
+    : {};
   const projectInformation = normalizeProjectInformation(input, task, text);
+  for (const [field, fact] of Object.entries(projectFactLedger)) {
+    if (fact?.status === "conflicting-user-statement") {
+      delete projectInformation[field];
+    }
+  }
   const documents = Array.isArray(input.documents) ? input.documents : [];
   const informationRecords = buildTaskInformationRecords({
     input,
@@ -1294,6 +1302,7 @@ export function processQsTask(input = {}) {
     taskId: task.informationTaskId,
     projectId: input.projectId || null,
     projectInformation,
+    projectFactLedger,
     informationRecords,
     relevanceSignals,
     documents,
@@ -1302,7 +1311,29 @@ export function processQsTask(input = {}) {
     benchmarks: Array.isArray(input.benchmarks) ? input.benchmarks : [],
     asOfDate: input.asOfDate,
   });
-  const operation = operationFor(task, input, foundation, projectInformation);
+  const essentialFields = new Set(
+    foundation.information.requirements
+      .filter(({ importance, status }) =>
+        importance === "essential" && status === "conflicting"
+      )
+      .map(({ field }) => field)
+  );
+  const essentialProjectConflict =
+    foundation.information.unresolvedProjectConflicts.some(({ field }) =>
+      essentialFields.has(field)
+    );
+  const operation = essentialProjectConflict
+    ? {
+        result: {
+          status: "blocked-conflicting-project-information",
+          message:
+            "The QS operation remains blocked until the conflicting essential project information is clarified.",
+        },
+        performed: [],
+        missingInformation: [],
+        calculations: [],
+      }
+    : operationFor(task, input, foundation, projectInformation);
   const missingInformation = uniqueByKey(
     [
       ...foundation.information.missingInformation.map((requirement) => ({
@@ -1338,14 +1369,17 @@ export function processQsTask(input = {}) {
         },
       ],
     })),
-    ...foundation.information.requirements
-      .filter(({ status }) => status === "conflicting")
-      .map((requirement) => ({
-        id: requirement.id,
+    ...foundation.information.unresolvedProjectConflicts.map((conflict) => ({
+        id: `project-conflict:${conflict.field}`,
         kind: "conflicting-information",
-        status: requirement.status,
-        explanation: `Conflicting supplied information affects ${requirement.label.toLowerCase()}.`,
-        evidenceRecordIds: requirement.evidenceRecordIds,
+        status: "conflicting",
+        field: conflict.field,
+        values: conflict.values.map(({ value }) => value),
+        explanation: `Unresolved project information affects ${conflict.field}. Neither value was selected or used as an established fact.`,
+        evidenceRecordIds: conflict.evidenceRecordIds,
+        sourceReferences: conflict.values
+          .map(({ sourceReference }) => sourceReference)
+          .filter(Boolean),
       })),
   ];
 
@@ -1461,6 +1495,7 @@ export function processQsTask(input = {}) {
     },
     projectIntelligence: foundation.intelligenceProfile,
     informationAssessment: foundation.information,
+    blockedByProjectConflicts: essentialProjectConflict,
     documentReview: foundation.documents,
     rateAssessment: foundation.rate,
     evidence: {

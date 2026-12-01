@@ -44,6 +44,34 @@ unresolved security advisories. Workbook bytes are rejected before being read.
 Thapello's separate BOQ Excel export remains available; this does not enable
 workbook ingestion.
 
+## V3 knowledge foundation
+
+The initial local knowledge taxonomy, source/evidence contracts, cautious
+terminology registry, and metadata-only retrieval boundary are documented in
+[`THAPELLO-V3-KNOWLEDGE-FOUNDATION.md`](./THAPELLO-V3-KNOWLEDGE-FOUNDATION.md).
+The conversational assistant uses this local boundary for cautious terminology
+and metadata lookup; it does not contain a retrieved corpus of standards,
+legislation, contracts, or market data.
+
+Project-context continuity, document evidence handling, report previews, and
+acknowledged PDF/Excel delivery are documented in
+[`THAPELLO-V3-PROJECT-UNDERSTANDING-AND-DOCUMENT-GENERATION.md`](./THAPELLO-V3-PROJECT-UNDERSTANDING-AND-DOCUMENT-GENERATION.md).
+
+## Optional BOQ workspace
+
+The conversation workspace can transfer a completed BOQ task's scope into the
+optional BOQ workspace only after the scope is explicitly confirmed for project
+use and has no unresolved conflict. This copies the scope and its conversation
+provenance; it does not add BOQ items. Scope provenance is retained when the
+project is saved and included in issued-version project snapshots. User
+confirmation does not independently verify the scope source.
+
+BOQ review, approval, issue, and event history provide a single-user workflow,
+not tamper-proof audit evidence or delegated-authority controls. Export
+acknowledgement is a user-interface safeguard, not a universal API security
+boundary. Client-side project ownership checks do not prove deployed Firestore
+security rules.
+
 ## Getting Started
 
 First, run the development server:

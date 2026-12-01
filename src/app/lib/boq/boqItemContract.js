@@ -224,6 +224,26 @@ export function updateBoqItem(item, changes = {}) {
   return normalizeBoqItem(updated);
 }
 
+export function reorderBoqItems(items, fromIndex, toIndex) {
+  if (!Array.isArray(items)) {
+    throw new TypeError("items must be an array.");
+  }
+  if (
+    !Number.isSafeInteger(fromIndex) ||
+    !Number.isSafeInteger(toIndex) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= items.length ||
+    toIndex >= items.length
+  ) {
+    throw new RangeError("BOQ item indexes must refer to existing rows.");
+  }
+  const reordered = [...items];
+  const [item] = reordered.splice(fromIndex, 1);
+  reordered.splice(toIndex, 0, item);
+  return reordered;
+}
+
 /**
  * Serialize only authoritative item inputs, retaining unknown user fields and
  * legacy ambiguous rates that cannot safely be classified as derived.

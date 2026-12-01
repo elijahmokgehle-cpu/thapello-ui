@@ -1,0 +1,712 @@
+import { retrieveKnowledge } from "../knowledge/retrieveKnowledge.js";
+import {
+  listTerminology,
+  searchTerms,
+} from "../knowledge/terminologyRegistry.js";
+import { questionItems } from "./conversationContinuity.js";
+
+export const CONVERSATION_ASSISTANT_VERSION = "1.0.0";
+export const CONVERSATION_MODEL_PROVIDER_STATUS = "not-configured";
+
+export const CONVERSATION_INTENT_CATEGORIES = Object.freeze([
+  "general-qs-education",
+  "construction-technical-explanation",
+  "boq-preparation",
+  "scope-assessment",
+  "rate-analysis",
+  "cost-planning-estimating",
+  "tender-quotation-evaluation",
+  "contract-commercial-management",
+  "project-planning",
+  "risk-identification",
+  "document-project-information-analysis",
+  "research-source-questions",
+  "value-engineering",
+  "follow-up",
+  "professional-deliverable",
+]);
+
+const TASK_RULES = [
+  {
+    intentId: "rate-analysis",
+    taskId: "rate-analysis",
+    pattern:
+      /\b(?:rate analysis|rate build[- ]?up|benchmark(?:ing)?|market rate|reasonable rate|price (?:this|that|it)|help me price|how much (?:should|would) i allow|break down\b.{0,60}\b(?:cost|rate)|build up\b.{0,60}\brate)\b/i,
+  },
+  {
+    intentId: "tender-quotation-evaluation",
+    taskId: "tender-analysis",
+    pattern:
+      /\b(?:tender|bid|subcontractor quotation|quotation|quote)\b.{0,80}\b(?:review|assess|compare|evaluate|reasonable|analyse|analyze)\b|\b(?:review|assess|compare|evaluate|analyse|analyze)\b.{0,80}\b(?:tenders?|bids?|quotations?|quotes?)\b/i,
+  },
+  {
+    intentId: "document-project-information-analysis",
+    taskId: "construction-document-review",
+    pattern:
+      /\b(?:review|analyse|analyze|check|compare|summari[sz]e)\b.{0,80}\b(?:documents?|drawings?|specifications?|files?)\b|\b(?:document|drawing|specification) review\b/i,
+  },
+  {
+    intentId: "boq-preparation",
+    taskId: "boq-preparation",
+    pattern:
+      /\b(?:boq|bill of quantities|schedule of quantities)\b/i,
+  },
+  {
+    intentId: "quantity-measurement",
+    taskId: "quantity-measurement",
+    pattern:
+      /\b(?:quantity take[- ]?off|measure quantities|measure the quantity|calculate (?:the )?quantity|quantity measurement)\b/i,
+  },
+  {
+    intentId: "cost-planning-estimating",
+    taskId: "cost-estimating",
+    pattern:
+      /\b(?:cost estimate|estimate (?:the )?(?:project )?cost|project cost estimate|estimate the total|budget estimate)\b/i,
+  },
+  {
+    intentId: "cost-planning-estimating",
+    taskId: "cost-planning-control",
+    pattern:
+      /\b(?:cost plan|cost planning|cost control|cost report|forecast project cost|budget monitoring)\b/i,
+  },
+  {
+    intentId: "risk-identification",
+    taskId: "commercial-cost-risk-review",
+    pattern:
+      /\b(?:commercial risks?|risk assessment|risk review|risk register|risk summary|identify (?:the )?risks?|scope gaps?|scope-gap review)\b/i,
+  },
+  {
+    intentId: "scope-assessment",
+    taskId: "scope-assessment",
+    pattern:
+      /\b(?:scope assessment|assess (?:the )?scope|review (?:the )?scope|scope review|scope summary|scope report)\b/i,
+  },
+];
+
+const GUIDANCE_RULES = [
+  {
+    intentId: "project-planning",
+    pattern:
+      /\b(?:what should i consider|considerations before|before building|plan(?:ning)? a .{0,30}(?:house|building|project)|project planning)\b/i,
+  },
+  {
+    intentId: "value-engineering",
+    pattern: /\bvalue engineering\b|\bvalue-engineering\b/i,
+  },
+  {
+    intentId: "research-source-questions",
+    pattern:
+      /\b(?:research|find (?:a )?(?:source|standard|regulation)|current standard|legal requirement|applicable standard|source status|(?:current|latest)\b.{0,40}\b(?:law|legislation|regulation|standard|requirement)|\b(?:law|legislation|regulation|standard)\s+(?:is\s+)?in[- ]force|applicable\b.{0,40}\b(?:law|legislation|regulation|standard|requirement))\b/i,
+  },
+  {
+    intentId: "contract-commercial-management",
+    pattern:
+      /\b(?:contract administration|administer (?:the )?(?:contract|jbcc)|contract clause|contractual|contract management|payment certificate|extension of time|prime cost sum|provisional sum|jbcc)\b/i,
+  },
+  {
+    intentId: "construction-technical-explanation",
+    pattern:
+      /\b(?:construction method|how (?:do i|to) (?:build|install|construct|place)|concrete|brickwork|roofing|waterproofing|plumbing|reinforcement|formwork)\b/i,
+  },
+  {
+    intentId: "professional-deliverable",
+    pattern:
+      /\b(?:draft|write|prepare|amend|explain)\b.{0,60}\b(?:report|letter|schedule|specification|minutes|submission|project brief|project summary|project overview)\b|\bproject brief\b|\bproject information summary\b/i,
+  },
+];
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function normalize(value) {
+  return value
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+function isEducationQuestion(text) {
+  return /^\s*(?:what(?:\s+is|\s+are|'s|\s+does)|define\b|explain\b|(?:can|could) you explain\b|tell me about\b)/i.test(text);
+}
+
+function isPriorResultExplanation(text, conversationContext) {
+  return Boolean(
+    conversationContext?.taskId &&
+    /^\s*(?:can you explain|explain|break down|show me)\b/i.test(text) &&
+    /\b(?:this|that|the previous|my (?:boq|rate|calculation|item)|the (?:calculation|rate|item|result))\b/i.test(text)
+  );
+}
+
+function educationTermResult(text) {
+  const normalizedText = ` ${normalize(text)} `;
+  const mentions = listTerminology()
+    .flatMap((entry) =>
+      [entry.term, ...entry.aliases].map((candidate) => ({
+        entry,
+        candidate,
+        normalizedCandidate: normalize(candidate),
+      }))
+    )
+    .filter(({ normalizedCandidate }) =>
+      normalizedText.includes(` ${normalizedCandidate} `)
+    )
+    .sort((left, right) =>
+      right.normalizedCandidate.length - left.normalizedCandidate.length
+    );
+
+  if (mentions.length > 0) {
+    const longestMatchLength = mentions[0].normalizedCandidate.length;
+    const entries = [
+      ...new Map(
+        mentions
+          .filter(({ normalizedCandidate }) =>
+            normalizedCandidate.length === longestMatchLength
+          )
+          .map(({ entry }) => [entry.id, entry])
+      ).values(),
+    ];
+    if (entries.length > 1) {
+      return { status: "ambiguous", entries };
+    }
+    return {
+      status: entries[0].definition
+        ? "found"
+        : "definition-unavailable",
+      entries,
+    };
+  }
+
+  const query = text
+    .replace(/^\s*(?:what(?:\s+is|\s+are|'s|\s+does)|define\b|explain\b)\s*/i, "")
+    .replace(/^\s*(?:a|an|the)\s+/i, "")
+    .replace(/\s+(?:mean|used for)\??\s*$/i, "")
+    .replace(/[?.!]+$/g, "")
+    .trim();
+  const partialMatches = searchTerms(query);
+  if (partialMatches.length > 1) {
+    return {
+      status: "ambiguous",
+      entries: partialMatches,
+    };
+  }
+  if (partialMatches.length === 1) {
+    return {
+      status: "partial-match",
+      entries: partialMatches,
+    };
+  }
+  return { status: "not-found", entries: [], query };
+}
+
+function hasReferentialFollowUpCue(text, conversationContext) {
+  return Boolean(
+    conversationContext?.taskId &&
+    /^\s*(?:what about|and\b|also\b|continue\b|let'?s continue|add\b|include\b|change\b|update\b|that\b|it\b|this\b|the previous\b)/i.test(text)
+  );
+}
+
+function isClarificationAnswer(text, conversationContext) {
+  if (
+    !conversationContext?.taskId ||
+    !Array.isArray(conversationContext.outstandingQuestions) ||
+    conversationContext.outstandingQuestions.length === 0 ||
+    text.length > 120
+  ) {
+    return false;
+  }
+  return !/\b(?:what|why|how|explain|review|prepare|create|analyse|analyze|calculate|compare|find|draft|build|measure)\b/i.test(text);
+}
+
+export function understandConversationIntent({
+  text,
+  conversationContext,
+} = {}) {
+  if (typeof text !== "string" || text.trim() === "") {
+    return {
+      intentId: null,
+      route: "clarification",
+      resolution: "empty-request",
+      candidates: [],
+    };
+  }
+
+  const request = text.trim();
+  const rateRule = TASK_RULES.find(({ intentId }) =>
+    intentId === "rate-analysis"
+  );
+  if (
+    isEducationQuestion(request) &&
+    /\b(?:(?:current|market|reasonable|going)\s+rate|rate\s+for)\b/i.test(request) &&
+    rateRule?.pattern.test(request)
+  ) {
+    return {
+      ...rateRule,
+      route: "qs-task",
+      resolution: "deterministic-pattern",
+    };
+  }
+  if (isPriorResultExplanation(request, conversationContext)) {
+    return {
+      intentId: "follow-up",
+      taskId: conversationContext.taskId,
+      route: "follow-up",
+      resolution: "active-conversation-context",
+      followUpKind: "task-reference",
+    };
+  }
+  if (isEducationQuestion(request)) {
+    const termResult = educationTermResult(request);
+    return {
+      intentId: "general-qs-education",
+      route: "education",
+      resolution: termResult.status,
+      termResult,
+    };
+  }
+
+  const taskMatches = TASK_RULES.filter(({ pattern }) => pattern.test(request));
+  const uniqueTaskMatches = [
+    ...new Map(taskMatches.map((match) => [match.taskId, match])).values(),
+  ];
+  if (uniqueTaskMatches.length > 1) {
+    return {
+      intentId: null,
+      route: "clarification",
+      resolution: "multiple-workflows",
+      candidates: uniqueTaskMatches.map(({ intentId, taskId }) => ({
+        intentId,
+        taskId,
+      })),
+    };
+  }
+  if (uniqueTaskMatches.length === 1) {
+    return {
+      ...uniqueTaskMatches[0],
+      route: "qs-task",
+      resolution: "deterministic-pattern",
+    };
+  }
+
+  if (hasReferentialFollowUpCue(request, conversationContext)) {
+    const referenceKind = /^\s*(?:what about|add\b|include\b)/i.test(request)
+      ? "scope-reference"
+      : /^\s*(?:change\b|update\b)/i.test(request)
+        ? "change-request"
+        : "task-reference";
+    return {
+      intentId: "follow-up",
+      taskId: conversationContext.taskId,
+      route: "follow-up",
+      resolution: "active-conversation-context",
+      followUpKind: referenceKind,
+    };
+  }
+
+  const guidanceMatches = GUIDANCE_RULES.filter(({ pattern }) =>
+    pattern.test(request)
+  );
+  const uniqueGuidanceMatches = [
+    ...new Map(
+      guidanceMatches.map((match) => [match.intentId, match])
+    ).values(),
+  ];
+  if (uniqueGuidanceMatches.length > 1) {
+    return {
+      intentId: null,
+      route: "clarification",
+      resolution: "multiple-conversation-topics",
+      candidates: uniqueGuidanceMatches.map(({ intentId }) => ({ intentId })),
+    };
+  }
+  if (uniqueGuidanceMatches.length === 1) {
+    return {
+      intentId: uniqueGuidanceMatches[0].intentId,
+      route: "guidance",
+      resolution: "deterministic-pattern",
+    };
+  }
+
+  if (isClarificationAnswer(request, conversationContext)) {
+    return {
+      intentId: "follow-up",
+      taskId: conversationContext.taskId,
+      route: "follow-up",
+      resolution: "active-conversation-context",
+      followUpKind: "clarification-answer",
+    };
+  }
+
+  return {
+    intentId: null,
+    route: "engine-fallback",
+    resolution: "no-conversation-pattern",
+    candidates: [],
+  };
+}
+
+function questionKey(question) {
+  return question?.fieldId ||
+    question?.field ||
+    (typeof question?.question === "string"
+      ? normalize(question.question)
+      : null);
+}
+
+function nextQuestion(result, conversationContext) {
+  const questions = questionItems(result)
+    .map((question) =>
+      typeof question === "string"
+        ? { question, fieldId: null }
+        : question
+    );
+  const asked = new Set(
+    Array.isArray(conversationContext?.askedQuestionKeys)
+      ? conversationContext.askedQuestionKeys
+      : []
+  );
+  const selected = questions.find((question) => {
+    const key = questionKey(question);
+    return key && !asked.has(key);
+  });
+  if (!selected) return null;
+  return {
+    key: questionKey(selected),
+    text: [
+      selected.question || selected.label || selected.fieldId,
+      selected.why,
+    ].filter(Boolean).join(" "),
+  };
+}
+
+function taskOpening(intentId, projectInformation = {}) {
+  const projectType = projectInformation.projectType;
+  const area = projectInformation.area;
+  const location = projectInformation.location;
+  const context = [
+    projectType ? `project type: ${projectType}` : null,
+    area ? `area: about ${area} m²` : null,
+    location ? `location: ${location}` : null,
+  ].filter(Boolean).join(", ");
+  const prefix = context
+    ? `I'm carrying forward the project details you provided (${context}). `
+    : "";
+  const openings = {
+    "boq-preparation":
+      "We can develop the BOQ progressively from the defined scope and an approved structure. I won't infer measured quantities from drawings or information that has not been supplied.",
+    "scope-assessment":
+      "I can identify potential scope activities and gaps from the information provided; catalogue matches remain candidates rather than a confirmed scope.",
+    "rate-analysis":
+      "A defensible rate build-up starts with the item, unit and specification, then separates evidenced material, labour, plant and other applicable costs. I won't add live market prices or unprovided inputs.",
+    "cost-planning-estimating":
+      "I can work from supplied BOQ quantities and rates, while keeping a calculated subtotal distinct from a complete project estimate or cost plan.",
+    "tender-quotation-evaluation":
+      "A fair quotation review first aligns scope, specification, quantities, inclusions, exclusions and commercial terms; a conclusion needs comparable evidence.",
+    "document-project-information-analysis":
+      "I can review the extracted project information for relevant statements and possible gaps, while keeping extracted text distinct from verified project facts.",
+    "risk-identification":
+      "I can identify potential commercial and scope risks in the information provided, but won't treat a screening as a contractual or professional conclusion.",
+    "quantity-measurement":
+      "I can calculate supported quantities from explicit dimensions and a stated unit; I won't infer measurements or apply unstated trade rules.",
+  };
+  return `${prefix}${openings[intentId] || "I can help work through the QS task using the information and supported checks available."}`;
+}
+
+function educationResponse(intent, text) {
+  const termResult = intent.termResult;
+  if (termResult?.status === "ambiguous") {
+    const names = termResult.entries.map(({ term }) => term);
+    return {
+      message: `“${text.trim()}” could refer to ${names.join(" or ")}. Which meaning do you intend?`,
+      followUp: "Is this about a BOQ/contract amount or a construction role?",
+      evidenceClass: "ambiguous-terminology",
+    };
+  }
+
+  if (termResult?.status === "partial-match") {
+    return {
+      message: `I found a possible glossary match, “${termResult.entries[0].term},” but the wording is not exact enough to choose it safely.`,
+      followUp: "Could you give the full term or the project context?",
+      evidenceClass: "ambiguous-terminology",
+    };
+  }
+
+  const entry = termResult?.entries?.[0];
+  if (!entry) {
+    return {
+      message:
+        "I can explain that in a construction or QS context. I don't have a sufficiently specific glossary match yet, so I won't guess at the meaning.",
+      followUp: "Which term or part of the process would you like explained?",
+      evidenceClass: "not-established",
+    };
+  }
+  if (!entry.definition) {
+    return {
+      message: `I don't have a source-backed definition for “${entry.term}” in the local glossary. Its meaning or treatment may depend on the applicable contract, edition or project context.`,
+      followUp:
+        "Which contract or project context are you working with?",
+      evidenceClass: entry.evidenceClass,
+    };
+  }
+
+  if (entry.id === "bill-of-quantities") {
+    return {
+      message:
+        `${entry.definition} In practice, a BOQ helps communicate the work to be priced and provides a structured basis for tender review and cost tracking. Entries commonly identify an item description, unit, quantity and pricing. For example, a masonry item can state the work description and measured unit so tenderers price the same scope. The measurement basis and contractual effect still depend on the project documents.`,
+      evidenceClass: entry.evidenceClass,
+    };
+  }
+  if (entry.id === "sans") {
+    return {
+      message: `${entry.definition} The local record contains no individual SANS publication, edition or clause, so it cannot establish a particular requirement or its applicability.`,
+      evidenceClass: entry.evidenceClass,
+    };
+  }
+  return {
+    message: entry.definition,
+    evidenceClass: entry.evidenceClass,
+  };
+}
+
+function guidanceResponse(intentId, text, retrieval) {
+  switch (intentId) {
+    case "project-planning":
+      return {
+        message:
+          "A useful starting sequence is to define the brief and site constraints, confirm the design and approval pathway, establish services and scope boundaries, then align procurement, programme and cost planning. The sequence should reflect the actual site and design rather than a generic house checklist.",
+        followUp: "Do you have a current architectural plan for the project?",
+        evidenceClass: "general-construction-knowledge",
+      };
+    case "construction-technical-explanation":
+      return {
+        message:
+          "I can outline the general construction considerations, but the appropriate method depends on the element, specification, design and site conditions. For concrete work, for example, the review normally considers the specified mix/strength, formwork, reinforcement, access and placement, compaction, joints and curing; project requirements must come from the approved design and specification.",
+        followUp: "Which element and project specification should I focus on?",
+        evidenceClass: "general-construction-knowledge",
+      };
+    case "contract-commercial-management":
+      return {
+        message:
+          "Contract administration depends on the specific form, edition, amendments and project particulars. I can help organize the question and identify what wording to review, but the local knowledge set does not verify contract clauses or establish a project-specific contractual conclusion.",
+        followUp: "Which contract form and edition are involved?",
+        evidenceClass: "not-source-verified",
+      };
+    case "value-engineering":
+      return {
+        message:
+          "A value-engineering review can compare options against the project brief, required performance, whole-life considerations, programme and cost. Thapello does not yet have an integrated VE scoring or approval workflow, so I can help frame the comparison but won't rank or apply design changes.",
+        followUp: "What project function or constraint should the options satisfy?",
+        evidenceClass: "general-construction-knowledge",
+      };
+    case "research-source-questions": {
+      const items = retrieval?.items || [];
+      const families = items.filter((item) => item.type === "source-family");
+      if (families.length > 0) {
+        return {
+          message:
+            "The local registry identifies candidate source families only. It does not contain an indexed set of individual documents, verified editions or current legal requirements.",
+          followUp: "Which specific document or requirement are you trying to check?",
+          evidenceClass: "retrieved-unverified",
+        };
+      }
+      return {
+        message:
+          "I can't confirm a current standard, regulation or contract clause from the local knowledge set because individual source documents are not indexed there.",
+        followUp: "Which specific source or project requirement should I help you identify?",
+        evidenceClass: "not-source-verified",
+      };
+    }
+    case "professional-deliverable":
+      return {
+        message:
+          "I can help draft a QS deliverable from the supplied project information and keep assumptions and evidence distinct. I won't represent a draft as approved or send it without the existing review and export controls.",
+        followUp: "What deliverable and intended audience do you need?",
+        evidenceClass: "user-supplied",
+      };
+    default:
+      return {
+        message:
+          "I can help with QS explanations and supported project workflows, but I need to understand the outcome before choosing a task.",
+        followUp: text.trim()
+          ? "Are you looking for an explanation, a calculation, or a review of project information?"
+          : "What outcome would you like to achieve?",
+        evidenceClass: "not-established",
+      };
+  }
+}
+
+function taskResponse(intent, result, conversationContext, text) {
+  if (!result) {
+    return {
+      message:
+        "I couldn't select a supported QS workflow from that request, so I haven't assessed or changed project information.",
+      followUp: "What specific outcome would you like help with?",
+      evidenceClass: "not-established",
+    };
+  }
+
+  if (result.status === "clarification-required") {
+    const candidates = result.understood?.candidateTasks || [];
+    const labels = candidates.map(({ label }) => label).filter(Boolean);
+    return {
+      message: labels.length > 1
+        ? `I can interpret this as ${labels.join(" or ")}. I haven't run either workflow yet.`
+        : "I need to distinguish the outcome you want before choosing a QS workflow.",
+      followUp: labels.length > 1
+        ? `Which outcome do you want: ${labels.join(" or ")}?`
+        : "Are you asking for an explanation, a project review, or a calculation?",
+      evidenceClass: "intent-ambiguous",
+    };
+  }
+
+  if (result.status === "unsupported" || result.capability?.coverage === "unsupported") {
+    if (intent?.intentId === "tender-quotation-evaluation" ||
+        result.understood?.taskId === "tender-analysis") {
+      return {
+        message:
+          "I can outline a sound comparison approach, but the application does not yet normalize tender qualifications, reconcile tender arithmetic or make a recommendation. A defensible review would align scope, specification, quantities, inclusions/exclusions and commercial terms first.",
+        followUp: "Do you want to organize the comparison inputs without ranking the tenderers?",
+        evidenceClass: "not-established",
+      };
+    }
+    return {
+      message:
+        "That operation is not available in the current QS workflows. I haven't performed it or changed the project.",
+      followUp: "Would an explanation of the approach or a supported review help?",
+      evidenceClass: "not-established",
+    };
+  }
+
+  const taskId = result.understood?.taskId;
+  if (
+    intent?.followUpKind === "scope-reference" &&
+    taskId === "boq-preparation"
+  ) {
+    const subject = text
+      .replace(/^\s*(?:what about|add|include)\s+/i, "")
+      .replace(/[?.!]+$/g, "")
+      .trim();
+    const key = `scope-reference:${normalize(subject)}`;
+    const alreadyAsked = conversationContext.askedQuestionKeys?.includes(key);
+    return {
+      message: `Continuing the BOQ, I'll keep “${subject || "that item"}” as a candidate for scope review, not a confirmed item or measured quantity.`,
+      followUp: alreadyAsked
+        ? null
+        : `Do you have current drawings or specifications for ${subject || "that item"}?`,
+      followUpKey: alreadyAsked ? null : key,
+      evidenceClass: "task-assessment",
+    };
+  }
+
+  const taskIntentId = intent?.intentId === "follow-up"
+    ? {
+        "boq-preparation": "boq-preparation",
+        "scope-assessment": "scope-assessment",
+        "rate-analysis": "rate-analysis",
+        "cost-estimating": "cost-planning-estimating",
+        "cost-planning-control": "cost-planning-estimating",
+        "tender-analysis": "tender-quotation-evaluation",
+        "construction-document-review": "document-project-information-analysis",
+        "quantity-measurement": "quantity-measurement",
+        "commercial-cost-risk-review": "risk-identification",
+      }[taskId]
+    : intent?.intentId;
+  const unavailable =
+    intent?.followUpKind === "clarification-answer" &&
+    /\b(?:don't have|do not have|not available|not sure|unknown)\b/i.test(text);
+  const acknowledgement =
+    intent?.followUpKind === "clarification-answer"
+      ? unavailable
+        ? "Thanks. I'll leave that detail unresolved and continue only with information already available."
+        : "Thanks. I'll use the information you supplied for this conversation and keep any unconfirmed detail clearly qualified."
+      : "";
+  const taskOpeningText = taskOpening(
+    taskIntentId || taskId,
+    conversationContext?.projectInformation
+  );
+  const opening = [acknowledgement, taskOpeningText].filter(Boolean).join(" ");
+  const next = nextQuestion(result, conversationContext);
+  if (result.status === "request-information" && next) {
+    return {
+      message: opening,
+      followUp: next.text,
+      followUpKey: next.key,
+      evidenceClass: "task-assessment",
+    };
+  }
+
+  if (
+    result.status === "request-information" &&
+    !next &&
+    Array.isArray(result.missingInformation) &&
+    result.missingInformation.length > 0
+  ) {
+    return {
+      message:
+        `${opening} The remaining gaps have already been raised, so I'll keep them unresolved and proceed only with information you provide.`,
+      evidenceClass: "task-assessment",
+    };
+  }
+
+  if (taskId === "scope-assessment") {
+    const count = result.results?.scope?.suggestions?.length || 0;
+    return {
+      message:
+        `${opening} The current review surfaced ${count} candidate scope item${count === 1 ? "" : "s"}. They are prompts for QS review, not a complete or contractually confirmed scope.`,
+      evidenceClass: "task-assessment",
+    };
+  }
+
+  if (result.status === "invalid-input") {
+    return {
+      message:
+        "I couldn't continue the requested check because some supplied inputs did not meet the existing QS validation rules. No project values were changed.",
+      evidenceClass: "task-assessment",
+    };
+  }
+
+  return {
+    message:
+      `${opening} I’ve kept the detailed checks available below rather than turning every internal assessment field into the conversation.`,
+    evidenceClass: "task-assessment",
+  };
+}
+
+export function composeConversationalResponse({
+  text,
+  intent,
+  result = null,
+  conversationContext = {},
+  retrieval,
+} = {}) {
+  if (!isObject(intent)) {
+    throw new TypeError("intent must be an object");
+  }
+  if (typeof text !== "string") {
+    throw new TypeError("text must be a string");
+  }
+
+  let response;
+  if (intent.route === "education") {
+    response = educationResponse(intent, text);
+  } else if (intent.route === "guidance") {
+    response = guidanceResponse(intent.intentId, text, retrieval);
+  } else {
+    response = taskResponse(intent, result, conversationContext, text);
+  }
+
+  return {
+    ...response,
+    intentId: intent.intentId || "unresolved",
+    generationMode: "deterministic",
+  };
+}
+
+export function retrieveConversationalKnowledge(text) {
+  if (typeof text !== "string" || text.trim() === "") {
+    throw new TypeError("text must be a non-empty string");
+  }
+  return retrieveKnowledge({ query: text });
+}

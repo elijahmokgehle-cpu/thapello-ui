@@ -377,6 +377,42 @@ test("passes explicitly mapped extracted information into Information Intelligen
   assert.equal(documentAssessment.relevantToTask, true);
 });
 
+test("user-confirming an extracted block does not verify its originating document", async () => {
+  const document = await extractProjectDocument(
+    createFile("hypothetical-design-notes.docx", createDocx())
+  );
+  const block = document.extractedContent.find(
+    ({ text }) => /No project dimensions/.test(text)
+  );
+  const informationRecords = documentExtractionToInformationRecords(document, {
+    projectId: "hypothetical-residential",
+    relatedTasks: ["boq-preparation"],
+    fieldMappings: { [block.id]: "architecturalDrawings" },
+    confirmedBlockIds: [block.id],
+  });
+  const assessment = assessProjectInformation({
+    taskId: "boq-preparation",
+    projectId: "hypothetical-residential",
+    projectInformation: { scopeDescription: "Hypothetical residence." },
+    informationRecords,
+    documents: [document],
+    relevanceSignals: ["building-project"],
+  });
+  const evidence = assessment.evidenceRegister.find(
+    ({ id }) => id === informationRecords[0].id
+  );
+
+  assert.equal(evidence.userConfirmationStatus, "confirmed-by-user");
+  assert.equal(evidence.recordVerificationStatus, "not-verified");
+  assert.equal(evidence.sourceReference, block.sourceReference);
+  assert.ok(assessment.userConfirmedInformation.some(
+    ({ id }) => id === evidence.id
+  ));
+  assert.equal(assessment.confirmedInformation.some(
+    ({ id }) => id === evidence.id
+  ), false);
+});
+
 test("keeps document data session-only and reports content-free upload boundaries", async () => {
   const secretText = "CONFIDENTIAL hypothetical document content";
   const result = await extractProjectDocument(

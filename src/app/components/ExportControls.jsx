@@ -1,9 +1,45 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
+import { assertGeneratedReportArtifact } from "../lib/intelligence/conversationReportExports";
+import { runAcknowledgedExports } from "../lib/intelligence/conversationExportWorkflow";
 
-export default function ExportControls({ exportPDF, exportExcel }) {
+const SUPPORTED_FORMATS = new Set(["pdf", "excel"]);
+
+function exportLabel(format) {
+  return format === "excel" ? "Excel" : "PDF";
+}
+
+function downloadArtifact(artifact, format) {
+  assertGeneratedReportArtifact(artifact, format);
+  const url = URL.createObjectURL(artifact.blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = artifact.filename;
+  link.hidden = true;
+  document.body.appendChild(link);
+
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+}
+
+const ExportControls = forwardRef(function ExportControls(
+  { exportPDF, exportExcel, getExportRequestContext },
+  ref
+) {
   const [pendingExport, setPendingExport] = useState(null);
+  const [exportError, setExportError] = useState("");
   const dialogRef = useRef(null);
   const pendingExportRef = useRef(null);
   const downloadStartedRef = useRef(false);
@@ -16,26 +52,84 @@ export default function ExportControls({ exportPDF, exportExcel }) {
     }
   }, [pendingExport]);
 
-  const requestExport = (format) => {
-    if (pendingExportRef.current || dialogRef.current?.open) return;
+  const requestExport = useCallback((requestedFormats, onComplete, requestContext = null) => {
+    const requested = Array.isArray(requestedFormats)
+      ? requestedFormats
+      : [requestedFormats];
+    const formats = [...new Set(requested.filter((format) =>
+      SUPPORTED_FORMATS.has(format)
+    ))];
+    const requestErrors = requested
+      .filter((format) => !SUPPORTED_FORMATS.has(format))
+      .map((format) => ({
+        format: typeof format === "string" ? format : "document",
+        message: "This document format is not supported.",
+      }));
+
+    if (formats.length === 0) {
+      const result = {
+        artifacts: [],
+        errors: requestErrors.length > 0
+          ? requestErrors
+          : [{ format: "document", message: "Choose a supported format." }],
+        cancelled: false,
+      };
+      if (onComplete) onComplete(result);
+      else setExportError(result.errors.map(({ message }) => message).join(" "));
+      return;
+    }
+
+    if (pendingExportRef.current || dialogRef.current?.open) {
+      const result = {
+        artifacts: [],
+        errors: [{
+          format: "document",
+          message: "Another export acknowledgement is already open.",
+        }],
+        cancelled: false,
+      };
+      if (onComplete) onComplete(result);
+      else setExportError(result.errors[0].message);
+      return;
+    }
+
     downloadStartedRef.current = false;
-    pendingExportRef.current = format;
-    setPendingExport(format);
-  };
+    setExportError("");
+    const capturedContext =
+      requestContext ?? getExportRequestContext?.() ?? null;
+    const pending = {
+      formats,
+      requestErrors,
+      onComplete,
+      requestContext: capturedContext,
+    };
+    pendingExportRef.current = pending;
+    setPendingExport(pending);
+  }, [getExportRequestContext]);
+
+  useImperativeHandle(ref, () => ({ requestExport }), [requestExport]);
 
   const closeAcknowledgement = () => {
     if (closingForDownloadRef.current) {
       closingForDownloadRef.current = false;
       return;
     }
+
+    const pending = pendingExportRef.current;
     pendingExportRef.current = null;
     setPendingExport(null);
+    if (pending) {
+      pending.onComplete?.(runAcknowledgedExports({
+        formats: pending.formats,
+        initialErrors: pending.requestErrors,
+      }));
+    }
   };
 
   const confirmDownload = () => {
-    const format = pendingExportRef.current;
+    const pending = pendingExportRef.current;
     if (
-      !format ||
+      !pending ||
       downloadStartedRef.current ||
       !dialogRef.current?.open
     ) {
@@ -48,8 +142,30 @@ export default function ExportControls({ exportPDF, exportExcel }) {
     closingForDownloadRef.current = true;
     dialogRef.current.close();
 
-    if (format === "pdf") exportPDF();
-    else if (format === "excel") exportExcel();
+    const result = runAcknowledgedExports({
+      acknowledgementAccepted: true,
+      formats: pending.formats,
+      generators: {
+        pdf: typeof exportPDF === "function"
+          ? () => exportPDF(pending.requestContext)
+          : undefined,
+        excel: typeof exportExcel === "function"
+          ? () => exportExcel(pending.requestContext)
+          : undefined,
+      },
+      download: downloadArtifact,
+      initialErrors: pending.requestErrors,
+    });
+
+    if (pending.onComplete) {
+      pending.onComplete(result);
+    } else if (result.errors.length > 0) {
+      setExportError(
+        result.errors
+          .map(({ format, message }) => `${exportLabel(format)}: ${message}`)
+          .join(" ")
+      );
+    }
   };
 
   return (
@@ -61,6 +177,11 @@ export default function ExportControls({ exportPDF, exportExcel }) {
           <button className="button-secondary" onClick={() => requestExport("excel")}>Export Excel</button>
         </div>
       </section>
+      {exportError && (
+        <p className="export-controls__error" role="alert">
+          {exportError}
+        </p>
+      )}
 
       <dialog
         className="acknowledgement-dialog"
@@ -71,7 +192,11 @@ export default function ExportControls({ exportPDF, exportExcel }) {
       >
         <div className="acknowledgement-dialog__content">
           <div className="acknowledgement-dialog__eyebrow">Thapello Rates Intelligence</div>
-          <h2 id="acknowledgement-title">Before you download your BOQ report</h2>
+          <h2 id="acknowledgement-title">
+            Before you download {pendingExport?.requestContext?.documentTitle
+              ? `your ${pendingExport.requestContext.documentTitle}`
+              : "your BOQ report"}
+          </h2>
           <p id="acknowledgement-intro">
             Thapello Rates Intelligence is a tool designed to assist with construction pricing, calculations, and cost intelligence. You remain responsible for reviewing the information you supply, including descriptions, quantities, rates, scope, and other project details, and for ensuring that you are authorised to use and share that information.
           </p>
@@ -98,4 +223,6 @@ export default function ExportControls({ exportPDF, exportExcel }) {
       </dialog>
     </>
   );
-}
+});
+
+export default ExportControls;

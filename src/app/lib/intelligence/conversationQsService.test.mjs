@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { submitConversationRequest } from "./conversationQsService.js";
+import { confirmProjectFact } from "./conversationContinuity.js";
+import { getConfirmedBoqScopeHandoff } from "../boq/conversationScopeHandoff.js";
 
 test("adapter submits a supported natural-language BOQ request to the existing task engine", () => {
   const result = submitConversationRequest({
@@ -15,6 +17,33 @@ test("adapter submits a supported natural-language BOQ request to the existing t
   assert.equal(result.understood.taskId, "boq-preparation");
   assert.equal(result.understood.resolution, "deterministic-request-match");
   assert.equal(result.capability.coverage, "partial");
+});
+
+test("conversation BOQ assessment uses only the explicitly selected structure", () => {
+  const result = submitConversationRequest({
+    text: "Prepare a BOQ. Scope of work: replace the roof covering.",
+    projectContext: {
+      projectName: "Riverside House",
+      area: "280",
+      location: "Johannesburg",
+      projectType: "Residential",
+      buildingCategory: "House",
+      selectedBoqStructureId: "flat-manual",
+    },
+  });
+
+  assert.equal(result.understood.taskId, "boq-preparation");
+  assert.notEqual(
+    result.results.task.generation.status,
+    "structure-selection-required"
+  );
+  assert.equal(
+    getConfirmedBoqScopeHandoff({
+      result,
+      projectFactLedger: result.conversationContext.projectFactLedger,
+    }),
+    null
+  );
 });
 
 test("adapter preserves missing-information and clarification responses", () => {
@@ -86,7 +115,6 @@ test("shared document context reaches a document-supported QS task with source t
   const result = submitConversationRequest({
     text: "Review the documents I uploaded.",
     taskId: "construction-document-review",
-    taskId: "construction-document-review",
     documentContext: {
       status: "available",
       documents: [document],
@@ -114,8 +142,8 @@ test("conflicting document findings retain both source references", () => {
       id: "doc-002:block:1",
       kind: "table-row",
       text: "Concrete strength: 25 MPa.",
-      sourceReference: "document://doc-002#section=Concrete%20Schedule",
-      location: { section: "Concrete Schedule" },
+      sourceReference: "document://doc-002#table=1&row=2&documentOrder=2",
+      location: { table: 1, row: 2, documentOrder: 2 },
     }],
   });
   const result = submitConversationRequest({
@@ -133,9 +161,21 @@ test("conflicting document findings retain both source references", () => {
   assert.ok(conflict);
   assert.equal(conflict.evidenceStatus, "extracted-unverified");
   assert.equal(conflict.sourceReferences.length, 2);
+  assert.deepEqual(
+    conflict.sourceReferences.map(({ documentId }) => documentId).sort(),
+    ["doc-001", "doc-002"]
+  );
   assert.ok(conflict.sourceReferences.every(({ sourceReference }) =>
-    typeof sourceReference === "string"
+    typeof sourceReference === "string" &&
+    sourceReference.startsWith(`document://${sourceReference.includes("doc-002") ? "doc-002" : "doc-001"}#`)
   ));
+  assert.equal(conflict.selectedSource, undefined);
+  assert.equal(
+    conflict.sourceReferences.every(
+      ({ userConfirmationStatus }) => userConfirmationStatus === "unconfirmed"
+    ),
+    true
+  );
 });
 
 test("document context never supplies evidence when no document exists", () => {
@@ -296,4 +336,217 @@ test("task change clears incompatible task-specific answers", () => {
   assert.equal(result.status, "unsupported");
   assert.equal(result.understood.taskId, "tender-analysis");
   assert.deepEqual(result.conversationContext.establishedAnswers, {});
+});
+
+test("professional project briefs retain explicit message facts with user-supplied provenance", () => {
+  const result = submitConversationRequest({
+    text: "Prepare a project brief. Project name: Riverside Clinic. Scope is replace the roof covering.",
+    projectContext: {},
+  });
+
+  assert.equal(result.conversationContext.projectInformation.projectName, "Riverside Clinic");
+  assert.equal(
+    result.conversationContext.projectInformation.scopeDescription,
+    "replace the roof covering"
+  );
+  assert.equal(
+    result.conversationContext.projectFactLedger.projectName.status,
+    "user-provided"
+  );
+  assert.equal(
+    result.conversationContext.projectFactLedger.projectName.verificationStatus,
+    "not-independently-verified"
+  );
+});
+
+function createScopeConflictConversation() {
+  const first = submitConversationRequest({
+    text: "Prepare a BOQ. Scope of work: replace the roof covering.",
+  });
+  const second = submitConversationRequest({
+    text: "Scope of work: replace the ceiling lining.",
+    conversationContext: first.conversationContext,
+  });
+  return { first, second };
+}
+
+test("a later BOQ task assesses persistent scope conflicts and blocks scope-based generation", () => {
+  const { first, second } = createScopeConflictConversation();
+  const third = submitConversationRequest({
+    text: "Prepare a BOQ.",
+    conversationContext: second.conversationContext,
+  });
+  const scopeRequirement = third.informationAssessment.requirements.find(
+    ({ field }) => field === "scopeDescription"
+  );
+  const scopeRecords = third.informationAssessment.evidenceRegister.filter(
+    ({ fieldId }) => fieldId === "scopeDescription"
+  );
+
+  assert.equal(first.conversationContext.projectInformation.scopeDescription,
+    "replace the roof covering");
+  assert.deepEqual(
+    second.conversationContext.projectFactLedger.scopeDescription.conflictingValues
+      .map(({ value }) => value),
+    ["replace the roof covering", "replace the ceiling lining"]
+  );
+  assert.equal(second.conversationContext.projectInformation.scopeDescription, undefined);
+  assert.equal(second.conversationContext.projectConflicts.length, 1);
+  assert.equal(third.conversationContext.projectConflicts.length, 1);
+  assert.equal(third.conversationContext.projectInformation.scopeDescription, undefined);
+  assert.equal(scopeRequirement.status, "conflicting");
+  assert.equal(scopeRequirement.sufficientForRequestedTask, false);
+  assert.deepEqual(scopeRecords.map(({ value }) => value), [
+    "replace the roof covering",
+    "replace the ceiling lining",
+  ]);
+  assert.equal(third.status, "request-information");
+  assert.equal(third.blockedByProjectConflicts, true);
+  assert.equal(
+    third.results.task.status,
+    "blocked-conflicting-project-information"
+  );
+  assert.equal(third.results.task.generation, undefined);
+  assert.match(third.conversationResponse.followUp, /roof covering/);
+  assert.match(third.conversationResponse.followUp, /ceiling lining/);
+});
+
+test("an unrelated conversational turn does not clear an unresolved conflict", () => {
+  const { second } = createScopeConflictConversation();
+  const unrelated = submitConversationRequest({
+    text: "What does a quantity surveyor do?",
+    conversationContext: second.conversationContext,
+  });
+
+  assert.equal(
+    unrelated.conversationContext.projectFactLedger.scopeDescription.status,
+    "conflicting-user-statement"
+  );
+  assert.equal(unrelated.conversationContext.projectConflicts.length, 1);
+  assert.equal(unrelated.conversationContext.projectInformation.scopeDescription, undefined);
+});
+
+test("repeating either disputed scope value does not silently resolve the conflict", () => {
+  const { second } = createScopeConflictConversation();
+  for (const repeatedValue of [
+    "replace the roof covering",
+    "replace the ceiling lining",
+  ]) {
+    const repeatedMessage = `Scope of work: ${repeatedValue}.`;
+    const repeated = submitConversationRequest({
+      text: repeatedMessage,
+      conversationContext: second.conversationContext,
+    });
+    const fact = repeated.conversationContext.projectFactLedger.scopeDescription;
+
+    assert.equal(fact.status, "conflicting-user-statement");
+    assert.deepEqual(
+      fact.conflictingValues.map(({ value }) => value),
+      ["replace the roof covering", "replace the ceiling lining"]
+    );
+    assert.deepEqual(
+      fact.conflictHistory.map(({ message }) => message),
+      [
+        "Prepare a BOQ. Scope of work: replace the roof covering.",
+        "Scope of work: replace the ceiling lining.",
+        repeatedMessage,
+      ]
+    );
+    assert.equal(fact.resolutionHistory, undefined);
+    assert.equal(repeated.conversationContext.projectInformation.scopeDescription, undefined);
+  }
+});
+
+test("an ambiguous field-specific resolution attempt retains the conflict and asks a targeted question", () => {
+  const { second } = createScopeConflictConversation();
+  const ambiguous = submitConversationRequest({
+    text: "Correction: Scope of work: either replace the roof covering or replace the ceiling lining.",
+    conversationContext: second.conversationContext,
+  });
+  const fact = ambiguous.conversationContext.projectFactLedger.scopeDescription;
+
+  assert.equal(fact.status, "conflicting-user-statement");
+  assert.equal(fact.resolutionHistory, undefined);
+  assert.equal(fact.resolutionAttempts.length, 1);
+  assert.match(ambiguous.conversationResponse.followUp, /Which value should I use for scopeDescription/);
+  assert.equal(ambiguous.conversationContext.projectInformation.scopeDescription, undefined);
+});
+
+test("explicit field-specific resolution affects only that conflict and remains unconfirmed and unverified", () => {
+  const first = submitConversationRequest({
+    text: "Prepare a BOQ. Project name: Riverside Clinic. Scope of work: replace the roof covering. Project location: Gqeberha.",
+  });
+  const second = submitConversationRequest({
+    text: "Scope of work: replace the ceiling lining. Project location: Pretoria.",
+    conversationContext: first.conversationContext,
+  });
+  const resolved = submitConversationRequest({
+    text: "Correction: Scope of work: replace the ceiling lining.",
+    conversationContext: second.conversationContext,
+  });
+  const scopeFact = resolved.conversationContext.projectFactLedger.scopeDescription;
+  const locationFact = resolved.conversationContext.projectFactLedger.location;
+
+  assert.equal(scopeFact.status, "user-corrected");
+  assert.equal(scopeFact.conflictResolutionStatus, "resolved-by-user");
+  assert.equal(scopeFact.value, "replace the ceiling lining");
+  assert.deepEqual(
+    scopeFact.conflictingValues.map(({ value }) => value),
+    ["replace the roof covering", "replace the ceiling lining"]
+  );
+  assert.equal(
+    resolved.conversationContext.projectInformation.projectName,
+    "Riverside Clinic"
+  );
+  assert.equal(scopeFact.userConfirmationStatus, "unconfirmed");
+  assert.equal(scopeFact.verificationStatus, "not-independently-verified");
+  assert.equal(scopeFact.resolutionHistory.at(-1).message,
+    "Correction: Scope of work: replace the ceiling lining.");
+  assert.equal(
+    resolved.conversationContext.answerHistory.at(-1).source,
+    "user-conflict-resolution"
+  );
+  assert.equal(locationFact.status, "conflicting-user-statement");
+  assert.equal(resolved.conversationContext.projectConflicts.length, 1);
+  assert.equal(
+    resolved.conversationContext.projectConflicts[0].field,
+    "location"
+  );
+
+  const repeatedResolution = submitConversationRequest({
+    text: "Scope of work: replace the ceiling lining.",
+    conversationContext: resolved.conversationContext,
+  });
+  assert.deepEqual(
+    repeatedResolution.conversationContext.projectFactLedger.scopeDescription
+      .conflictingValues.map(({ value }) => value),
+    ["replace the roof covering", "replace the ceiling lining"]
+  );
+  assert.equal(
+    repeatedResolution.conversationContext.projectFactLedger.scopeDescription
+      .resolutionHistory.length,
+    1
+  );
+  assert.equal(
+    repeatedResolution.conversationContext.projectFactLedger.scopeDescription
+      .conflictResolutionStatus,
+    "resolved-by-user"
+  );
+
+  const explicitlyConfirmed = confirmProjectFact(
+    repeatedResolution.conversationContext,
+    "scopeDescription"
+  );
+  assert.equal(
+    explicitlyConfirmed.projectFactLedger.scopeDescription.userConfirmationStatus,
+    "confirmed-by-user"
+  );
+  assert.equal(
+    explicitlyConfirmed.projectFactLedger.scopeDescription.verificationStatus,
+    "not-independently-verified"
+  );
+  assert.equal(
+    explicitlyConfirmed.projectFactLedger.location.userConfirmationStatus,
+    "unconfirmed"
+  );
 });
