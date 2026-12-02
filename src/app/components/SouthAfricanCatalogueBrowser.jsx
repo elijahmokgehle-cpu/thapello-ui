@@ -117,13 +117,16 @@ export default function SouthAfricanCatalogueBrowser({ onAddItem, maxItemsReache
           <div className="catalogue-browser__detail-heading">
             <div>
               <span className="catalogue-browser__status">
-                Provisional · QS review required
+                Provisional catalogue definition · editable
               </span>
               <h3>{selectedItem.subsection}</h3>
             </div>
             <span>{selectedItem.id} · v{selectedItem.catalogueVersion}</span>
           </div>
           <p>{selectedItem.description}</p>
+          <p className="catalogue-browser__selection-note" role="note">
+            You can add and edit this item now. Its specification, measured quantity, and rate remain unverified until supported by project information and reviewed.
+          </p>
           <dl>
             <div>
               <dt>Section and unit</dt>

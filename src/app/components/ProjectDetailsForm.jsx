@@ -24,6 +24,7 @@ export default function ProjectDetailsForm({
   boqStructures,
   selectedBoqStructureId,
   setSelectedBoqStructureId,
+  showBoqStructureControls = false,
 }) {
   const [structureApproach, setStructureApproach] = useState("manual");
 
@@ -44,7 +45,7 @@ export default function ProjectDetailsForm({
         </select></label>
       </div>
       <label>Location<input placeholder="City or project location" value={location} onChange={(e) => setLocation(e.target.value)} /></label>
-      <fieldset className="boq-structure-approach">
+      {showBoqStructureControls && <fieldset className="boq-structure-approach">
         <legend>BOQ structure approach</legend>
         <label className="boq-structure-approach__option boq-structure-approach__option--unavailable">
           <input
@@ -79,8 +80,8 @@ export default function ProjectDetailsForm({
             </small>
           </span>
         </label>
-      </fieldset>
-      {structureApproach === "manual" && (
+      </fieldset>}
+      {showBoqStructureControls && structureApproach === "manual" && (
         <>
           <label>
             BOQ structure
@@ -105,7 +106,7 @@ export default function ProjectDetailsForm({
         </>
       )}
       <div className="project-details-form__actions">
-        <button className="button-primary" onClick={generateBOQ} disabled={isGenerating || !selectedBoqStructureId || !canGenerateBoq}>{isGenerating ? "Generating..." : "Generate BOQ"}</button>
+        <button className="button-primary" onClick={generateBOQ} disabled={isGenerating || !canGenerateBoq}>{isGenerating ? "Generating..." : "Generate BOQ"}</button>
         <button className="button-secondary" onClick={saveProject} disabled={isSaving}>{isSaving ? "Saving..." : isActiveProject ? "Save changes" : "Save project"}</button>
         <button className="button-quiet" onClick={loadProjects}>Load projects</button>
         <button className="button-quiet" onClick={resetBOQ}>Reset</button>

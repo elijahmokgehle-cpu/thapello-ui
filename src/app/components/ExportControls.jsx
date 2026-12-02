@@ -41,6 +41,7 @@ const ExportControls = forwardRef(function ExportControls(
   const [pendingExport, setPendingExport] = useState(null);
   const [exportError, setExportError] = useState("");
   const dialogRef = useRef(null);
+  const pdfPresentationDialogRef = useRef(null);
   const pendingExportRef = useRef(null);
   const downloadStartedRef = useRef(false);
   const closingForDownloadRef = useRef(false);
@@ -168,12 +169,29 @@ const ExportControls = forwardRef(function ExportControls(
     }
   };
 
+  const requestPdfPresentation = (presentation) => {
+    pdfPresentationDialogRef.current?.close();
+    const requestContext = getExportRequestContext?.() ?? null;
+    requestExport("pdf", null, {
+      ...(requestContext || {}),
+      pdfPresentation: presentation,
+      documentTitle: presentation === "internal"
+        ? "Internal Release BOQ PDF"
+        : "External Submission BOQ PDF",
+    });
+  };
+
   return (
     <>
       <section className="export-bar" aria-label="Export actions">
         <span>Shareable outputs</span>
         <div>
-          <button className="button-secondary" onClick={() => requestExport("pdf")}>Export PDF</button>
+          <button
+            className="button-secondary"
+            onClick={() => pdfPresentationDialogRef.current?.showModal()}
+          >
+            Export PDF
+          </button>
           <button className="button-secondary" onClick={() => requestExport("excel")}>Export Excel</button>
           {canExportProjectBrief && (
             <button
@@ -189,6 +207,38 @@ const ExportControls = forwardRef(function ExportControls(
           )}
         </div>
       </section>
+      <dialog
+        className="pdf-presentation-dialog"
+        ref={pdfPresentationDialogRef}
+        aria-labelledby="pdf-presentation-title"
+      >
+        <div className="pdf-presentation-dialog__content">
+          <div className="acknowledgement-dialog__eyebrow">BOQ PDF format</div>
+          <h2 id="pdf-presentation-title">Choose a PDF presentation</h2>
+          <p>Select a format for the current project and BOQ version.</p>
+          <div className="pdf-presentation-options">
+            <article>
+              <h3>Internal Release</h3>
+              <p>Detailed internal company document with available pricing build-ups and calculations.</p>
+              <button className="button-primary" type="button" onClick={() => requestPdfPresentation("internal")}>
+                Prepare Internal Release
+              </button>
+            </article>
+            <article>
+              <h3>External Submission</h3>
+              <p>Clean BOQ for clients, contractors, or tenders without internal cost build-ups.</p>
+              <button className="button-primary" type="button" onClick={() => requestPdfPresentation("external")}>
+                Prepare External Submission
+              </button>
+            </article>
+          </div>
+          <div className="pdf-presentation-dialog__footer">
+            <button className="button-secondary" type="button" onClick={() => pdfPresentationDialogRef.current?.close()}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      </dialog>
       {exportError && (
         <p className="export-controls__error" role="alert">
           {exportError}

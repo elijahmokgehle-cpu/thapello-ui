@@ -623,7 +623,12 @@ export default function BOQEditor({
           </div>
           <span className="section-heading__hint">Edit inputs in place. Calculated values are read-only.</span>
         </div>
-        <div className="boq-table-wrap">
+        <div
+          className="boq-table-wrap"
+          role="region"
+          aria-label="Scrollable BOQ table"
+          tabIndex={0}
+        >
       <table className="boq-table">
         <thead>
           <tr>

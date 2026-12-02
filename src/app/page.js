@@ -28,11 +28,13 @@ import PricingRequestForm from "./components/PricingRequestForm";
 import SouthAfricanCatalogueBrowser from "./components/SouthAfricanCatalogueBrowser";
 import ScopeBoqGenerator from "./components/ScopeBoqGenerator";
 import ProjectDocumentIntake from "./components/ProjectDocumentIntake";
+import BoqFinancialSummary from "./components/BoqFinancialSummary";
 import ThemeToggle from "./components/ThemeToggle";
 import { analyzeProjectProfile } from "./lib/intelligence/rulesEngine";
 import { calculateBoqTotals } from "./lib/boq/calculateBoqTotals";
-import { buildBoqExportData } from "./lib/boq/buildBoqExportData";
+import { buildBoqPdfPresentation } from "./lib/boq/buildBoqPdfPresentation";
 import { buildProfessionalBoqWorkbook } from "./lib/boq/buildProfessionalBoqWorkbook";
+import { summarizeBoqFinancials } from "./lib/boq/summarizeBoqFinancials";
 import { generateProjectBriefPdf } from "./lib/boq/projectBrief";
 import {
   getBoqStructureById,
@@ -95,11 +97,13 @@ import {
   createProjectSessionKey,
 } from "./lib/projectSession";
 
+const DEFAULT_BOQ_STRUCTURE_ID = listBoqStructures()[0]?.id || "";
+const PROJECT_DOCUMENT_INTAKE_ENABLED = false;
+
 export default function Page() {
   const router = useRouter();
   const { user, loading } = useAuth();
 
-  const [authChecked, setAuthChecked] = useState(false);
   const exportControlsRef = useRef(null);
 
   const [projectName, setProjectName] = useState("");
@@ -144,8 +148,16 @@ export default function Page() {
   const [isAnalyzingScope, setIsAnalyzingScope] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState(null);
   const [documentSessionKey, setDocumentSessionKey] = useState(0);
-  const projectSessionIdentityRef = useRef(createProjectSessionKey(null, 0));
-  const projectSessionIdentity = projectSessionIdentityRef.current;
+  const [projectSessionIdentity, setProjectSessionIdentity] = useState(() =>
+    createProjectSessionKey(null, 0)
+  );
+  const projectSessionIdentityRef = useRef(projectSessionIdentity);
+  const updateProjectSessionIdentity = (projectId, sessionKey) => {
+    const nextIdentity = createProjectSessionKey(projectId, sessionKey);
+    projectSessionIdentityRef.current = nextIdentity;
+    setProjectSessionIdentity(nextIdentity);
+    return nextIdentity;
+  };
   const getCurrentProjectSessionIdentity = useCallback(
     () => projectSessionIdentityRef.current,
     []
@@ -310,12 +322,6 @@ export default function Page() {
     sections: displayedSections,
     unresolvedProjectConflicts: displayedProjectConflicts,
   });
-  const boqTotals = calculateBoqTotals(displayedBoq);
-  const hasKnownLineAmounts = boqTotals.items.some((item) =>
-    item.pricingStatus === "complete"
-      ? item.total !== undefined
-      : item.provisionalTotal !== undefined
-  );
   const units = [
     "m²",
     "m³",
@@ -384,8 +390,7 @@ export default function Page() {
       if (!user) {
         router.push("/login");
       } else {
-        setAuthChecked(true);
-        loadProjects();
+        queueMicrotask(loadProjects);
       }
     }
   }, [loading, user, router, loadProjects]);
@@ -419,8 +424,9 @@ export default function Page() {
   };
 
   const generateBOQ = async () => {
-    if (!selectedBoqStructureId) {
-      setGenerationFeedback("Choose a BOQ structure before generating.");
+    const structureId = selectedBoqStructureId || DEFAULT_BOQ_STRUCTURE_ID;
+    if (!structureId) {
+      setGenerationFeedback("No registered BOQ structure is available for generation.");
       return;
     }
     const conflict = getBoqTaskConflict(
@@ -469,7 +475,7 @@ export default function Page() {
               constructionMethod,
               qualityLevel,
               intelligenceAnalysis: analysis,
-              structureId: selectedBoqStructureId,
+              structureId,
             }),
           });
           return { response, data: await response.json() };
@@ -783,7 +789,7 @@ export default function Page() {
 
   const resetBOQ = () => {
     const nextDocumentSessionKey = documentSessionKey + 1;
-    projectSessionIdentityRef.current = createProjectSessionKey(
+    updateProjectSessionIdentity(
       null,
       nextDocumentSessionKey
     );
@@ -879,10 +885,18 @@ export default function Page() {
       throw new Error("No BOQ data is available for this project.");
     }
 
-    const doc = new jsPDF();
+    const presentation = exportRequest?.pdfPresentation || "internal";
+    const pdfPresentation = buildBoqPdfPresentation({
+      items,
+      sections: snapshot.sections || [],
+      currency: exportCurrency,
+      presentation,
+    });
+    const financialSummary = summarizeBoqFinancials(items);
+    const doc = new jsPDF(presentation === "internal" ? "landscape" : "portrait");
 
     doc.setFontSize(18);
-    doc.text("Thapello AI - BOQ Report", 14, 20);
+    doc.text(`Thapello AI - BOQ ${pdfPresentation.title}`, 14, 20);
 
     doc.setFontSize(11);
     doc.text(`Project: ${project.projectName || "Unnamed project"}`, 14, 35);
@@ -897,14 +911,16 @@ export default function Page() {
       63
     );
 
-    const conflictRows = snapshot.projectInformationConflicts.map((conflict) => [
+    const conflictRows = presentation === "external"
+      ? []
+      : snapshot.projectInformationConflicts.map((conflict) => [
       conflict.field,
       (conflict.values || [])
         .map(({ value, sourceReference }) =>
           `${value}${sourceReference ? ` (${sourceReference})` : ""}`
         )
         .join(" / "),
-    ]);
+      ]);
     let tableStart = 70;
     if (conflictRows.length > 0) {
       autoTable(doc, {
@@ -915,30 +931,53 @@ export default function Page() {
       tableStart = doc.lastAutoTable.finalY + 6;
     }
 
-    const exportData = buildBoqExportData(
-      items,
-      exportCurrency,
-      snapshot.sections || []
-    );
     autoTable(doc, {
       startY: tableStart,
-      head: [
-        ["No.", "Section", "Item", "Qty", "Unit", "Notes / assumptions", "Status", "Rate", "Total"],
-      ],
-      body: exportData.rows,
+      head: [pdfPresentation.headers],
+      body: pdfPresentation.rows,
+      styles: {
+        font: "helvetica",
+        fontSize: presentation === "internal" ? 5.4 : 8,
+        cellPadding: presentation === "internal" ? 1.5 : 2.3,
+        overflow: "linebreak",
+      },
+      horizontalPageBreak: presentation === "internal",
+      horizontalPageBreakRepeat: [0, 2],
     });
 
+    const formatSummary = (value) =>
+      value && Number.isFinite(value.amount)
+        ? `${exportCurrency}${value.amount.toFixed(2)}${value.status === "provisional" ? " (provisional)" : ""}`
+        : "Not available";
+    const financialRows = presentation === "internal"
+      ? [
+          ["Total material cost", formatSummary(financialSummary.materialCost)],
+          ["Total labour cost", formatSummary(financialSummary.labourCost)],
+          ["Total other cost", formatSummary(financialSummary.otherCost)],
+          ["Total margin", formatSummary(financialSummary.margin)],
+          ["Total manual-rate amount (before margin)", formatSummary(financialSummary.manualRateAmount)],
+          ["Total excluding VAT", formatSummary(financialSummary.excludingVat)],
+          ["Total VAT", financialSummary.vatConfigured ? formatSummary({ amount: financialSummary.vatAmount, status: financialSummary.excludingVat.status }) : "Not configured"],
+          ["Total including VAT", financialSummary.vatConfigured ? formatSummary(financialSummary.includingVat) : "Not calculated — VAT not configured"],
+        ]
+      : [
+          ["Total excluding VAT", formatSummary(financialSummary.excludingVat)],
+          ["Total VAT", financialSummary.vatConfigured ? formatSummary({ amount: financialSummary.vatAmount, status: financialSummary.excludingVat.status }) : "Not configured"],
+          ["Total including VAT", financialSummary.vatConfigured ? formatSummary(financialSummary.includingVat) : "Not calculated — VAT not configured"],
+        ];
     autoTable(doc, {
       startY: doc.lastAutoTable.finalY + 5,
-      body: [[exportData.summaryLabel, exportData.summaryValue]],
+      head: [["Financial summary", "Amount"]],
+      body: financialRows,
       theme: "plain",
-      styles: { fontSize: 12, fontStyle: "bold" },
+      styles: { font: "helvetica", fontSize: 9, fontStyle: "bold" },
+      columnStyles: { 1: { halign: "right" } },
     });
-    if (exportData.outstandingItems.length > 0) {
+    if (presentation === "internal" && financialSummary.outstandingItems.length > 0) {
       autoTable(doc, {
         startY: doc.lastAutoTable.finalY + 5,
         head: [["Row", "Item", "Status"]],
-        body: exportData.outstandingItems.map((item) => [
+        body: financialSummary.outstandingItems.map((item) => [
           item.index + 1,
           item.name,
           item.classification,
@@ -947,7 +986,7 @@ export default function Page() {
     }
 
     return {
-      filename: "Thapello_AI_BOQ_Report.pdf",
+      filename: pdfPresentation.filename,
       contentType: "application/pdf",
       blob: doc.output("blob"),
       projectName: project.projectName,
@@ -1308,7 +1347,7 @@ export default function Page() {
     }
     const nextDocumentSessionKey = documentSessionKey + 1;
     const nextProjectId = project.id || null;
-    projectSessionIdentityRef.current = createProjectSessionKey(
+    updateProjectSessionIdentity(
       nextProjectId,
       nextDocumentSessionKey
     );
@@ -1342,7 +1381,7 @@ export default function Page() {
     setRequestFeedback("");
   };
 
-  if (!authChecked) {
+  if (loading || !user) {
     return (
       <div className="loading-screen">
         <span className="brand-mark">TH</span>
@@ -1398,6 +1437,7 @@ export default function Page() {
           onOpenBoqWorkspace={openBoqWorkspace}
           onHandoffConfirmedScope={handleBoqScopeHandoff}
           onGuidedProjectStageConfirmed={applyGuidedProjectStage}
+          onGuidedBoqHandoff={startGuidedBoqHandoff}
           projectKey={projectSessionIdentity}
         />
 
@@ -1456,7 +1496,7 @@ export default function Page() {
         </div>
       </section>
 
-      <ProjectDocumentIntake
+      {PROJECT_DOCUMENT_INTAKE_ENABLED && <ProjectDocumentIntake
         key={documentSessionKey}
         sessionKey={documentSessionKey}
         projectSessionIdentity={projectSessionIdentity}
@@ -1484,7 +1524,7 @@ export default function Page() {
           scopeDescription,
           scopeProvenance: scopeHandoffProvenance,
         }}
-      />
+      />}
 
       <details className="boq-workspace-disclosure" ref={boqWorkspaceRef}>
         <summary>
@@ -1611,68 +1651,10 @@ export default function Page() {
         </fieldset>
 
         {displayedBoq.length > 0 && (
-          <div
-            className="grand-total"
-            aria-label={
-              boqTotals.classification === "complete"
-                ? "Confirmed grand total"
-                : "Provisional BOQ total"
-            }
-          >
-            <span>
-              {boqTotals.classification === "complete"
-                ? "Confirmed grand total"
-                : boqTotals.arithmeticValid &&
-                  boqTotals.classification !== "invalid" &&
-                  hasKnownLineAmounts
-                  ? "Provisional Subtotal"
-                  : boqTotals.arithmeticValid
-                    ? hasKnownLineAmounts
-                      ? "Known subtotal (not confirmed)"
-                      : "No priced amounts available"
-                    : "Subtotal unavailable — arithmetic overflow"}
-            </span>
-            <strong>
-              {boqTotals.classification === "complete" &&
-              boqTotals.confirmedGrandTotal !== null
-                ? `${displayedProjectContext.currency || currency}${boqTotals.confirmedGrandTotal.toFixed(2)}`
-                : boqTotals.arithmeticValid &&
-                  boqTotals.classification !== "complete" &&
-                  boqTotals.provisionalSubtotal !== null &&
-                  hasKnownLineAmounts
-                  ? `${displayedProjectContext.currency || currency}${boqTotals.provisionalSubtotal.toFixed(2)}`
-                  : boqTotals.arithmeticValid
-                    ? "No priced amounts available"
-                    : "Not available"}
-            </strong>
-            {boqTotals.outstandingItems.length > 0 && (
-              <div aria-live="polite">
-                <strong>Outstanding items</strong>
-                <ul>
-                  {boqTotals.outstandingItems.map((item) => (
-                    <li key={item.id ?? item.index}>
-                      Row {item.index + 1}: {item.name || "Unnamed item"} — {item.classification}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {!boqTotals.arithmeticValid && (
-              <div role="alert">
-                <strong>Rows contributing to the overflow</strong>
-                <ul>
-                  {boqTotals.items
-                    .map((item, index) => ({ item, index }))
-                    .filter(({ item }) => item.total !== undefined)
-                    .map(({ item, index }) => (
-                      <li key={item.id ?? index}>
-                        Row {index + 1}: {item.name || "Unnamed item"}
-                      </li>
-                    ))}
-                </ul>
-              </div>
-            )}
-          </div>
+          <BoqFinancialSummary
+            items={displayedBoq}
+            currency={displayedProjectContext.currency || currency}
+          />
         )}
 
         <ExportControls
