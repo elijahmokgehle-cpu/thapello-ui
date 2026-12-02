@@ -115,4 +115,22 @@ test("review findings use existing item validation and identify incomplete prici
     ({ field, message }) =>
       field === "manualRate" && /required/.test(message)
   ));
+  assert.ok(assessment.findings.some(({ type }) => type === "unpriced-item"));
+});
+
+test("review identifies repeated item descriptions as possible duplicates, not confirmed errors", () => {
+  const item = createBoqItem({
+    name: "Concrete blinding",
+    qty: 10,
+    unit: "mÂ³",
+    sectionId: "concrete",
+    pricingBasis: "manual",
+    manualRate: 100,
+  });
+  const assessment = assessBoqReview({ items: [item, { ...item, id: "line-2" }] });
+  const finding = assessment.findings.find(({ type }) => type === "possible-duplicate-item");
+
+  assert.equal(finding.severity, "notice");
+  assert.equal(finding.relatedIndex, 0);
+  assert.match(finding.message, /check whether it is a duplicate or a valid separate quantity/i);
 });

@@ -13,6 +13,7 @@ export default function ScopeBoqGenerator({
   suggestionsResult,
   onAnalyzeScope,
   isAnalyzing = false,
+  maxItemsReached = false,
 }) {
   const [selectedIds, setSelectedIds] = useState([]);
   const [descriptionEdits, setDescriptionEdits] = useState({});
@@ -85,7 +86,10 @@ export default function ScopeBoqGenerator({
     );
     setFeedback(
       `${outcome.added} item${outcome.added === 1 ? "" : "s"} added to the BOQ.` +
-        (outcome.skipped > 0
+        (outcome.limitReached
+          ? " The 50-line-item document limit would be exceeded, so no suggested items were added. Create another document or work package."
+          : "") +
+        (!outcome.limitReached && outcome.skipped > 0
           ? ` ${outcome.skipped} duplicate item${outcome.skipped === 1 ? " was" : "s were"} already present.`
           : "") +
         " Quantities were only carried across when explicitly stated and unambiguous."
@@ -284,12 +288,14 @@ export default function ScopeBoqGenerator({
                 onClick={addSelected}
                 disabled={
                   selectedIds.length === 0 ||
+                  maxItemsReached ||
                   projectContextChanged ||
                   !selectedDescriptionsValid
                 }
               >
-                Add selected items to BOQ ({selectedIds.length})
+                {maxItemsReached ? "50-item document limit reached" : `Add selected items to BOQ (${selectedIds.length})`}
               </button>
+              {maxItemsReached && <p role="status">Create another document or work package before adding more line items.</p>}
               {selectedIds.length > 0 && !selectedDescriptionsValid && (
                 <p role="alert">Each selected item needs a description before it can be added.</p>
               )}

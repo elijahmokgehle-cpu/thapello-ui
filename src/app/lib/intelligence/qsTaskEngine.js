@@ -10,6 +10,7 @@ import { buildGenerationContext } from "../boq/buildGenerationContext.js";
 import { buildBoqDocument } from "../boq/buildBoqDocument.js";
 import { generateBoqItems } from "../boq/generateBoqItems.js";
 import { selectBoqStructure } from "../boq/selectBoqStructure.js";
+import { assessBoqReview } from "../boq/boqReview.js";
 
 export const QS_TASK_ENGINE_VERSION = "1.0.0";
 
@@ -32,7 +33,7 @@ const TASKS = [
     label: "BOQ preparation and generation",
     informationTaskId: "boq-preparation",
     aliases: ["boq-preparation-and-generation", "bill-of-quantities"],
-    intent: /\b(boq|bill of quantities|schedule of quantities)\b/i,
+    intent: /\b(?:prepare|create|generate|build|draft)\b.{0,60}\b(?:boq|bill of quantities|schedule of quantities)\b/i,
     coverage: "partial",
     operations: [
       "Scope-based catalogue suggestions",
@@ -43,6 +44,26 @@ const TASKS = [
       "Drawings are not measured automatically.",
       "The current starter catalogue is provisional, so it cannot produce automatic preset items.",
     ],
+  },
+  {
+    id: "boq-review",
+    label: "BOQ quality and pricing review",
+    informationTaskId: "boq-preparation",
+    aliases: [],
+    intent: /\b(review|check|inspect|audit)\b.{0,50}\b(?:the )?(?:boq|bill of quantities)\b|\b(?:boq|bill of quantities)\b.{0,40}\b(?:review|quality check|completeness)\b/i,
+    coverage: "partial",
+    operations: ["BOQ contract validation", "Possible duplicate and pricing-status checks"],
+    limitations: ["Automated findings are prompts for QS review, not certification or proof of omitted scope."],
+  },
+  {
+    id: "boq-pricing",
+    label: "BOQ pricing status and totals",
+    informationTaskId: "boq-preparation",
+    aliases: [],
+    intent: /\b(?:price|pricing|rates?|unpriced)\b.{0,60}\b(?:the )?(?:boq|bill of quantities|items?)\b|\b(?:boq|bill of quantities)\b.{0,60}\b(?:price|pricing|unpriced|rates?)\b/i,
+    coverage: "partial",
+    operations: ["Existing BOQ pricing classification", "Existing BOQ total calculation"],
+    limitations: ["No missing rate is inferred or written to the BOQ."],
   },
   {
     id: "quantity-measurement",
@@ -999,6 +1020,47 @@ function operationFor(task, input, foundation, projectInformation) {
         calculations: [],
       };
     }
+    case "boq-review": {
+      const review = assessBoqReview({
+        items,
+        sections: Array.isArray(input.sections) ? input.sections : [],
+        unresolvedProjectConflicts: foundation.information.unresolvedProjectConflicts,
+      });
+      return {
+        result: { ...review, status: review.valid ? "assessed" : "qualified" },
+        performed: ["Validated supplied BOQ items and flagged possible duplicates and incomplete pricing for review."],
+        missingInformation: [],
+        calculations: [],
+      };
+    }
+    case "boq-pricing": {
+      const calculation = calculateBoq(items);
+      const review = assessBoqReview({
+        items,
+        sections: Array.isArray(input.sections) ? input.sections : [],
+        unresolvedProjectConflicts: foundation.information.unresolvedProjectConflicts,
+      });
+      return {
+        result: {
+          status: calculation.status,
+          pricing: calculation.calculation,
+          items: calculation.calculation?.items || [],
+          findings: review.findings.filter(({ type }) =>
+            ["unpriced-item", "provisional-pricing", "boq-validation"].includes(type)
+          ),
+          sectionTotals: review.sectionTotals,
+          validation: review.validation,
+        },
+        performed: ["Classified supplied BOQ pricing and calculated totals with the existing BOQ pricing rules; no prices were changed."],
+        missingInformation: calculation.missingInformation,
+        calculations: calculation.calculation ? [{
+          kind: "supplied-boq-pricing-total",
+          ...calculation.calculation,
+          evidenceClass: "calculated",
+          inputEvidenceClass: "user-supplied",
+        }] : [],
+      };
+    }
     case "tender-analysis":
       return {
         result: {
@@ -1482,6 +1544,10 @@ export function processQsTask(input = {}) {
         task.id === "cost-estimating" ? operation.result : null,
       rateAnalysis:
         task.id === "rate-analysis" ? operation.result : null,
+      boqReview:
+        task.id === "boq-review" ? operation.result : null,
+      boqPricing:
+        task.id === "boq-pricing" ? operation.result : null,
       tenderAnalysis:
         task.id === "tender-analysis" ? operation.result : null,
       costPlanningControl:

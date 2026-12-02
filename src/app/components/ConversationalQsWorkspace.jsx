@@ -3,12 +3,35 @@
 import { useEffect, useRef, useState } from "react";
 import { submitConversationRequest } from "../lib/intelligence/conversationQsService";
 import {
+  adoptConfirmedProjectFacts,
   confirmProjectFact,
   createConversationContext,
 } from "../lib/intelligence/conversationContinuity";
 import { detectConversationExportFormats } from "../lib/intelligence/conversationExportFormats";
 import { buildConversationReport } from "../lib/intelligence/conversationReportModel";
+import {
+  adoptGuidedPreparationContext,
+  confirmGuidedPreparationStage,
+  confirmGuidedPreparationAnswer,
+  confirmGuidedPreparationSuggestion,
+  createGuidedPreparationForIntent,
+  confirmGuidedPreparationExistingValue,
+  markGuidedPreparationNotApplicable,
+  markGuidedPreparationUnknown,
+  reconcileGuidedPreparationContext,
+  reviseGuidedPreparationStage,
+  skipGuidedPreparationQuestion,
+  setGuidedPreparationFeedback,
+  supersedeGuidedPreparationSession,
+  updateGuidedPreparationAnswer,
+} from "../lib/intelligence/guidedPreparation";
+import {
+  applyGuidedProjectStageToModel,
+  confirmAndAdvanceProjectPreparation,
+} from "../lib/intelligence/guidedProjectStages";
 import { getConfirmedBoqScopeHandoff } from "../lib/boq/conversationScopeHandoff";
+import GuidedPreparationCard from "./GuidedPreparationCard";
+import { markGuidedConstructionForReview } from "../lib/intelligence/guidedConstruction.js";
 
 const STARTERS = [
   "Help me prepare a BOQ for a residential building.",
@@ -19,6 +42,46 @@ const STARTERS = [
 ];
 
 const NOOP = () => {};
+
+function canonicalContext(value) {
+  if (Array.isArray(value)) return value.map(canonicalContext);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.keys(value).sort().map((key) => [key, canonicalContext(value[key])])
+    );
+  }
+  return value;
+}
+
+function guidedContextKey({ projectId, projectKey, workflowContextId, projectContext }) {
+  return JSON.stringify(canonicalContext({
+    projectId: projectId || null,
+    projectKey: projectKey || null,
+    workflowContextId: workflowContextId || null,
+    projectContext: projectContext || {},
+  }));
+}
+
+function guidedContext({ projectId, projectKey, workflowContextId, projectContext, projectValues }) {
+  return {
+    projectIdentity: projectId || null,
+    projectSessionId: projectKey || null,
+    boqVersionId: workflowContextId || null,
+    projectValues: projectValues || {
+      projectName: projectContext?.projectName ?? "",
+      location: projectContext?.location ?? "",
+      area: projectContext?.area ?? "",
+      currency: projectContext?.currency ?? "",
+      projectType: projectContext?.projectType ?? "",
+      buildingCategory: projectContext?.buildingCategory ?? "",
+      constructionMethod: projectContext?.constructionMethod ?? "",
+      qualityLevel: projectContext?.qualityLevel ?? "",
+      selectedBoqStructureId: projectContext?.selectedBoqStructureId ?? "",
+      scopeDescription: projectContext?.scopeDescription ?? "",
+    },
+    projectContextKey: guidedContextKey({ projectId, projectKey, workflowContextId, projectContext }),
+  };
+}
 
 function hasItems(value) {
   return Array.isArray(value) && value.length > 0;
@@ -72,6 +135,13 @@ function ResultDetails({ result }) {
         category: category.label,
       }))
     );
+  const boqReviewFindings = result.results?.boqReview?.findings || [];
+  const boqPricing = result.results?.boqPricing;
+  const rateBuildUp = result.results?.rateAnalysis?.rateBuildUp;
+  const rateCalculation = rateBuildUp?.calculation;
+  const rateComponents = Array.isArray(rateCalculation?.components)
+    ? rateCalculation.components
+    : [];
 
   return (
     <article className="conversation-turn__response">
@@ -150,6 +220,46 @@ function ResultDetails({ result }) {
       />
 
       <ResultSection
+        title="BOQ review findings"
+        items={boqReviewFindings}
+        renderItem={(finding) =>
+          `${finding.severity || "review"}: ${finding.message || finding.type}${finding.index !== undefined ? ` (item ${finding.index + 1})` : ""}`
+        }
+      />
+
+      {boqPricing?.pricing && (
+        <ResultSection
+          title="BOQ pricing summary"
+          items={[boqPricing.pricing]}
+          renderItem={(pricing) => pricing.classification === "complete"
+            ? `Confirmed calculated total: ${pricing.currency || ""} ${pricing.confirmedGrandTotal}`
+            : pricing.provisionalSubtotal !== null && pricing.provisionalSubtotal !== undefined
+              ? `Known provisional subtotal: ${pricing.currency || ""} ${pricing.provisionalSubtotal}; outstanding items prevent a confirmed total.`
+              : `Confirmed total unavailable (${pricing.classification || "incomplete pricing"}).`}
+        />
+      )}
+
+      {rateBuildUp && (
+        <ResultSection
+          title={`Supplied rate build-up${rateBuildUp.status ? ` · ${rateBuildUp.status}` : ""}`}
+          items={rateComponents}
+          renderItem={(component) =>
+            `${component.category || "Component"}: ${component.description || "Unlabelled input"} — ${component.extendedAmount === null ? "amount unavailable" : `${component.currency || rateCalculation?.currency || ""} ${component.extendedAmount}`} (${component.status}; supplied and not independently verified)${component.sourceReference ? ` · ${component.sourceReference}` : ""}`
+          }
+        />
+      )}
+
+      {rateCalculation?.componentTotals && (
+        <ResultSection
+          title="Rate build-up component totals"
+          items={rateCalculation.componentTotals.filter(({ amount }) => amount !== null)}
+          renderItem={(component) =>
+            `${component.category}: ${component.currency || rateCalculation.currency || ""} ${component.amount}`
+          }
+        />
+      )}
+
+      <ResultSection
         title="Missing information"
         items={result.missingInformation}
         renderItem={(item) => item.label || item.reason || item.field || String(item)}
@@ -219,6 +329,7 @@ function ConversationResponse({
   turn,
   onConfirmProjectFact,
   onHandoffConfirmedScope,
+  onGuidedPreparationAction,
 }) {
   const response = turn.conversationResponse;
   if (!response) return null;
@@ -280,6 +391,12 @@ function ConversationResponse({
           <summary>QS assessment details</summary>
           <ResultDetails result={turn.result.taskResult} />
         </details>
+      )}
+      {turn.guidedPreparation && (
+        <GuidedPreparationCard
+          session={turn.guidedPreparation}
+          onAction={(action) => onGuidedPreparationAction(turn.id, action)}
+        />
       )}
     </article>
   );
@@ -491,14 +608,19 @@ function DocumentExportResponse({ turn, onRequestFormat }) {
 }
 
 export default function ConversationalQsWorkspace({
+  projectId,
   projectContext,
   existingItems,
+  existingSections,
+  workflowContextId,
   documentContext,
   projectKey,
   onRequestExport,
   onConversationContextChange = NOOP,
   onOpenBoqWorkspace,
   onHandoffConfirmedScope,
+  onGuidedProjectStageConfirmed,
+  onGuidedBoqHandoff,
 }) {
   const [request, setRequest] = useState("");
   const [turns, setTurns] = useState([]);
@@ -513,6 +635,13 @@ export default function ConversationalQsWorkspace({
   const attachmentUrlsRef = useRef(new Set());
   const turnSequenceRef = useRef(0);
   const previousProjectKey = useRef(projectKey);
+  const preparationContext = guidedContext({
+    projectId,
+    projectKey,
+    workflowContextId,
+    projectContext,
+  });
+  const preparationContextKey = preparationContext.projectContextKey;
 
   useEffect(() => () => {
     for (const url of attachmentUrlsRef.current) {
@@ -538,6 +667,21 @@ export default function ConversationalQsWorkspace({
       setError("");
     }
   }, [projectKey]);
+
+  useEffect(() => {
+    setTurns((current) => current.map((turn) => {
+      if (!turn.guidedPreparation) return turn;
+      const nextPreparation = reconcileGuidedPreparationContext(
+        turn.guidedPreparation,
+        preparationContext
+      );
+      return nextPreparation === turn.guidedPreparation
+        ? turn
+        : { ...turn, guidedPreparation: nextPreparation };
+    }));
+  // The canonical key avoids invalidating a preparation on object identity alone.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preparationContextKey]);
 
   useEffect(() => {
     if (!shouldAutoScrollRef.current || turns.length === 0) return undefined;
@@ -596,9 +740,15 @@ export default function ConversationalQsWorkspace({
         text: trimmed,
         projectContext,
         existingItems,
+        existingSections,
+        workflowContextId,
         documentContext,
         conversationContext,
       });
+      const guidedPreparation = createGuidedPreparationForIntent(
+        result.intent,
+        preparationContext
+      );
       if (result.conversationContext) {
         setConversationContext(result.conversationContext);
       }
@@ -606,6 +756,8 @@ export default function ConversationalQsWorkspace({
         text: trimmed,
         projectContext,
         existingItems,
+        existingSections,
+        workflowContextId,
         documentContext,
         conversationContext: result.conversationContext || conversationContext,
         result,
@@ -639,20 +791,29 @@ export default function ConversationalQsWorkspace({
         return;
       }
 
-      setTurns((current) =>
-        current.map((turn) =>
-          turn.id === id
-            ? {
-                ...turn,
-                result,
-                conversationResponse: result.conversationResponse,
-                projectFactLedger:
-                  result.conversationContext?.projectFactLedger || {},
-                status: "ready",
-              }
-            : turn
-        )
-      );
+        setTurns((current) => current.map((turn) => {
+          if (turn.id === id) {
+            return {
+              ...turn,
+              result,
+              conversationResponse: result.conversationResponse,
+              guidedPreparation,
+              projectFactLedger: result.conversationContext?.projectFactLedger || {},
+              status: "ready",
+            };
+          }
+          const priorPreparation = turn.guidedPreparation;
+          if (
+            guidedPreparation &&
+            ["in-progress", "complete"].includes(priorPreparation?.status)
+          ) {
+            return {
+              ...turn,
+              guidedPreparation: supersedeGuidedPreparationSession(priorPreparation),
+            };
+          }
+          return turn;
+        }));
     } catch (processingError) {
       const message =
         processingError instanceof Error
@@ -776,6 +937,167 @@ export default function ConversationalQsWorkspace({
     );
   };
 
+  const handleGuidedPreparationAction = (turnId, action) => {
+    const targetTurn = turns.find((turn) => turn.id === turnId);
+    const targetSession = targetTurn?.guidedPreparation;
+    if (!targetSession || targetSession.sessionId !== action.sessionId) return;
+    const contextChecked = reconcileGuidedPreparationContext(targetSession, preparationContext);
+    if (contextChecked !== targetSession) {
+      setTurns((current) => current.map((turn) => turn.id === turnId
+        ? { ...turn, guidedPreparation: contextChecked }
+        : turn
+      ));
+      return;
+    }
+
+    if (action.type === "confirm-stage") {
+      const stageId = targetSession.currentStageId;
+      const parameters = { sessionId: action.sessionId, cardId: action.cardId };
+      const validationState = confirmGuidedPreparationStage(targetSession, parameters);
+      if (validationState.stages[stageId]?.status !== "complete") {
+        setTurns((current) => current.map((turn) => turn.id === turnId
+          ? { ...turn, guidedPreparation: validationState }
+          : turn
+        ));
+        return;
+      }
+
+      let nextSession = targetSession;
+      if (["project-details", "project-profile"].includes(stageId)) {
+        const activeCard = targetSession.cards.find(({ cardId }) => cardId === action.cardId);
+        const applyResult = onGuidedProjectStageConfirmed?.({
+          sessionContext: targetSession.context,
+          stageId,
+          questions: activeCard?.questions || [],
+        });
+        if (!applyResult?.ok) {
+          const message = applyResult?.message || "Project information was not changed. Review the current project and try again.";
+          const rejected = {
+            ...targetSession,
+            feedback: message,
+          };
+          setTurns((current) => current.map((turn) => turn.id === turnId
+            ? { ...turn, guidedPreparation: rejected }
+            : turn
+          ));
+          return;
+        }
+        const updatedContext = guidedContext({
+          projectId,
+          projectKey,
+          workflowContextId,
+          projectContext: { ...projectContext, ...applyResult.projectValues },
+          projectValues: applyResult.projectValues,
+        });
+        nextSession = adoptGuidedPreparationContext(targetSession, updatedContext);
+        setConversationContext((current) => adoptConfirmedProjectFacts(current, {
+          projectSnapshot: applyResult.projectValues,
+          confirmedValues: applyResult.confirmedValues,
+          sourceReference: `guided-preparation:${action.sessionId}:${action.cardId}`,
+        }));
+      }
+
+      nextSession = confirmAndAdvanceProjectPreparation(nextSession, parameters);
+      if (stageId === "boq-handoff" && nextSession.context.handoffConfirmed) {
+        const handoffResult = onGuidedBoqHandoff?.({
+          sessionContext: targetSession.context,
+          constructionSelections: targetSession.context.constructionSelections,
+          rateChoice: targetSession.context.rateChoice,
+        });
+        if (!handoffResult?.ok) {
+          const retryable = {
+            ...targetSession,
+            feedback: handoffResult?.message || "The BOQ handoff could not be prepared. Review the active project and try again.",
+          };
+          setTurns((current) => current.map((turn) => turn.id === turnId
+            ? { ...turn, guidedPreparation: retryable }
+            : turn
+          ));
+          return;
+        }
+        nextSession = setGuidedPreparationFeedback(
+          nextSession,
+          handoffResult.message || "The BOQ workspace is ready for review."
+        );
+      }
+      if (["construction-categories", "construction-specifications"].includes(stageId)) {
+        setConversationContext((current) => ({
+          ...current,
+          guidedConstruction: nextSession.context.constructionSelections || current.guidedConstruction,
+        }));
+      }
+      setTurns((current) => current.map((turn) => turn.id === turnId
+        ? { ...turn, guidedPreparation: nextSession }
+        : turn
+      ));
+      return;
+    }
+
+    if (action.type === "revise-stage") {
+      const revised = reviseGuidedPreparationStage(targetSession, action.stageId);
+      if (revised === targetSession) return;
+      if (["project-details", "project-profile", "construction-categories"].includes(action.stageId)) {
+        setConversationContext((current) => ({
+          ...current,
+          guidedConstruction: markGuidedConstructionForReview(
+            current.guidedConstruction,
+            `${action.stageId}-revised`
+          ),
+        }));
+      }
+      setTurns((current) => current.map((turn) =>
+        turn.id === turnId && turn.guidedPreparation?.sessionId === action.sessionId
+          ? { ...turn, guidedPreparation: revised }
+          : turn
+      ));
+      return;
+    }
+
+    setTurns((current) => current.map((turn) => {
+      const session = turn.guidedPreparation;
+      if (!session || turn.id !== turnId || session.sessionId !== action.sessionId) return turn;
+      const contextChecked = reconcileGuidedPreparationContext(session, preparationContext);
+      if (contextChecked !== session) {
+        return { ...turn, guidedPreparation: contextChecked };
+      }
+      const parameters = {
+        sessionId: action.sessionId,
+        cardId: action.cardId,
+        questionId: action.questionId,
+        value: action.value,
+      };
+      let nextSession = session;
+      switch (action.type) {
+        case "answer":
+          nextSession = updateGuidedPreparationAnswer(session, parameters);
+          break;
+        case "skip":
+          nextSession = skipGuidedPreparationQuestion(session, parameters);
+          break;
+        case "not-applicable":
+          nextSession = markGuidedPreparationNotApplicable(session, parameters);
+          break;
+        case "confirm-suggestion":
+          nextSession = confirmGuidedPreparationSuggestion(session, parameters);
+          break;
+        case "confirm-existing":
+          nextSession = confirmGuidedPreparationExistingValue(session, parameters);
+          break;
+        case "unknown":
+          nextSession = markGuidedPreparationUnknown(session, parameters);
+          break;
+        case "confirm-answer":
+          nextSession = confirmGuidedPreparationAnswer(session, parameters);
+          break;
+        default:
+          return turn;
+      }
+      return nextSession === session
+        ? turn
+        : { ...turn, guidedPreparation: nextSession };
+    }));
+  };
+
   return (
     <section className="conversation-workspace" aria-labelledby="conversation-title">
       <div className="conversation-workspace__heading">
@@ -895,12 +1217,14 @@ export default function ConversationalQsWorkspace({
                 turn={turn}
                 onConfirmProjectFact={handleConfirmProjectFact}
                 onHandoffConfirmedScope={onHandoffConfirmedScope}
+                onGuidedPreparationAction={handleGuidedPreparationAction}
               />
             ) : turn.result ? (
               <ConversationResponse
                 turn={turn}
                 onConfirmProjectFact={handleConfirmProjectFact}
                 onHandoffConfirmedScope={onHandoffConfirmedScope}
+                onGuidedPreparationAction={handleGuidedPreparationAction}
               />
             ) : (
               <article className="conversation-turn__response" role="status">

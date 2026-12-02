@@ -386,6 +386,23 @@ test("does not claim tender analysis or cost control without the missing profess
   );
 });
 
+test("BOQ review and pricing tasks use existing validation and calculation rules without mutating items", () => {
+  const items = [
+    { id: "one", name: "Concrete blinding", qty: 10, unit: "mÂ³", pricingBasis: "manual", manualRate: 100 },
+    { id: "two", name: "Concrete blinding", qty: 2, unit: "mÂ³", pricingBasis: "unresolved" },
+  ];
+  const before = structuredClone(items);
+  const review = processQsTask({ taskId: "boq-review", items });
+  const pricing = processQsTask({ taskId: "boq-pricing", items });
+
+  assert.ok(review.results.boqReview.findings.some(({ type }) => type === "possible-duplicate-item"));
+  assert.ok(review.results.boqReview.findings.some(({ type }) => type === "unpriced-item"));
+  assert.equal(pricing.results.boqPricing.pricing.confirmedGrandTotal, null);
+  assert.equal(pricing.results.boqPricing.pricing.provisionalSubtotal, 1000);
+  assert.deepEqual(items, before);
+  assert.equal(review.capability.coverage, "partial");
+});
+
 test("requests task clarification for ambiguous intent and exposes actual capability limits", () => {
   const ambiguous = processQsTask({
     request: "Review tender documents for scope gaps.",

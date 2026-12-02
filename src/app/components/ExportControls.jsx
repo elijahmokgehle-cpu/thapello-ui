@@ -35,7 +35,7 @@ function downloadArtifact(artifact, format) {
 }
 
 const ExportControls = forwardRef(function ExportControls(
-  { exportPDF, exportExcel, getExportRequestContext },
+  { exportPDF, exportExcel, getExportRequestContext, getProjectBriefExportContext, canExportProjectBrief = false },
   ref
 ) {
   const [pendingExport, setPendingExport] = useState(null);
@@ -175,6 +175,18 @@ const ExportControls = forwardRef(function ExportControls(
         <div>
           <button className="button-secondary" onClick={() => requestExport("pdf")}>Export PDF</button>
           <button className="button-secondary" onClick={() => requestExport("excel")}>Export Excel</button>
+          {canExportProjectBrief && (
+            <button
+              className="button-secondary"
+              onClick={() => requestExport(
+                "pdf",
+                null,
+                getProjectBriefExportContext?.() || null
+              )}
+            >
+              Download Project Brief
+            </button>
+          )}
         </div>
       </section>
       {exportError && (

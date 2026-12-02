@@ -2,6 +2,7 @@ import { getBoqStructureById } from "./boqStructureRegistry.js";
 import { calculateBoqTotals } from "./calculateBoqTotals.js";
 import { createSouthAfricanCatalogueBoqItem } from "./southAfricanBuildingCatalogue.js";
 import { interpretConstructionScope } from "./interpretConstructionScope.js";
+import { MAX_BOQ_LINE_ITEMS } from "./boqItemContract.js";
 
 export function suggestBoqItemsForScope(input = {}) {
   return interpretConstructionScope(input);
@@ -37,6 +38,16 @@ export function generateBoqItems(generationContext = {}) {
     };
   }
 
+  if (approvedDefinitions.length > MAX_BOQ_LINE_ITEMS) {
+    return {
+      items: [],
+      status: "line-item-limit-exceeded",
+      proposedItemCount: approvedDefinitions.length,
+      maximumItemCount: MAX_BOQ_LINE_ITEMS,
+      message: `The proposed BOQ contains ${approvedDefinitions.length} line items, above the ${MAX_BOQ_LINE_ITEMS}-item document limit. Narrow the scope or prepare separate documents; no items were generated.`,
+    };
+  }
+
   return {
     items: approvedDefinitions.map(createSouthAfricanCatalogueBoqItem),
     status: "generated",
@@ -45,8 +56,16 @@ export function generateBoqItems(generationContext = {}) {
 }
 
 export function mergeGeneratedBoqItems(existingItems, generatedItems) {
-  return calculateBoqTotals([
-    ...existingItems,
+  const existing = Array.isArray(existingItems) ? existingItems : [];
+  const merged = [
+    ...existing,
     ...generatedItems,
-  ]).items;
+  ];
+  const calculated = calculateBoqTotals(merged).items;
+  if (calculated.length > MAX_BOQ_LINE_ITEMS && calculated.length > existing.length) {
+    throw new RangeError(
+      `The generated BOQ would exceed the ${MAX_BOQ_LINE_ITEMS}-item document limit. No items were added; narrow the scope or prepare another document.`
+    );
+  }
+  return calculated;
 }

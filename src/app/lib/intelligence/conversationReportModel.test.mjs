@@ -193,6 +193,54 @@ test("task reports preserve assumptions, calculations, risks, and unresolved gap
   assert.ok(report.limitations.some((limitation) => /not an approved/i.test(limitation)));
 });
 
+test("specialist rate and BOQ reports retain their task output and qualified status", () => {
+  const taskResult = {
+    status: "qualified",
+    understood: { taskId: "boq-review", label: "BOQ quality and pricing review" },
+    workPerformed: [{ capability: "boq-review", description: "Checked supplied BOQ items." }],
+    results: {
+      task: { status: "qualified", findings: [{ type: "possible-duplicate-item" }] },
+      boqReview: { findings: [{ type: "possible-duplicate-item", message: "Possible duplicate row." }] },
+    },
+    evidence: {},
+    limitations: ["Automated findings require QS review."],
+  };
+  const report = buildConversationReport({
+    text: "Prepare a BOQ quality review report in PDF.",
+    exportFormats: ["pdf"],
+    result: { taskResult },
+    existingItems: [{ name: "Wall", unit: "m2", qty: 2 }],
+  });
+
+  assert.equal(report.available, true);
+  assert.equal(report.title, "BOQ quality review report");
+  assert.ok(report.sections.some(({ title }) => title === "BOQ review findings"));
+  assert.ok(report.limitations.some((limitation) => /not an approved, certified/i.test(limitation)));
+
+  const rateReport = buildConversationReport({
+    text: "Prepare a rate analysis report in PDF.",
+    exportFormats: ["pdf"],
+    result: {
+      taskResult: {
+        ...taskResult,
+        understood: { taskId: "rate-analysis", label: "Rate analysis and benchmarking" },
+        results: {
+          task: {},
+          rateAnalysis: {
+            rateBuildUp: {
+              status: "calculated",
+              calculation: { currency: "ZAR", outputUnit: "m2", rate: 240 },
+              verificationStatus: "component inputs are not independently verified",
+            },
+          },
+        },
+      },
+    },
+  });
+  assert.equal(rateReport.available, true);
+  assert.equal(rateReport.title, "Rate analysis report");
+});
+
 test("BOQ report uses the existing export classification for provisional rows", () => {
   const report = buildConversationReport({
     text: "Prepare a BOQ summary.",

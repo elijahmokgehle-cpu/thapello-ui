@@ -1,5 +1,9 @@
 import { calculateBoqTotals } from "./calculateBoqTotals.js";
-import { createBoqItem } from "./boqItemContract.js";
+import {
+  BOQ_LINE_ITEM_LIMIT_MESSAGE,
+  createBoqItem,
+  MAX_BOQ_LINE_ITEMS,
+} from "./boqItemContract.js";
 
 export const SOUTH_AFRICAN_BUILDING_CATALOGUE_ID = "za-general-building";
 export const SOUTH_AFRICAN_BUILDING_CATALOGUE_VERSION = "0.1.0";
@@ -484,6 +488,15 @@ export function addSouthAfricanCatalogueItem(
   if (duplicate) {
     return {
       added: false,
+      items: calculateBoqTotals(existingItems).items,
+    };
+  }
+
+  if (existingItems.length >= MAX_BOQ_LINE_ITEMS) {
+    return {
+      added: false,
+      reason: "line-item-limit",
+      message: BOQ_LINE_ITEM_LIMIT_MESSAGE,
       items: calculateBoqTotals(existingItems).items,
     };
   }

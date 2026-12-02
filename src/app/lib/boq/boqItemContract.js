@@ -22,6 +22,10 @@ const DERIVED_FIELDS = [
   "measurementErrors",
 ];
 
+export const MAX_BOQ_LINE_ITEMS = 50;
+export const BOQ_LINE_ITEM_LIMIT_MESSAGE =
+  "A BOQ document can contain up to 50 line items. Create a separate document or work package for additional items.";
+
 /**
  * Canonical BOQ item contract.
  *
@@ -431,6 +435,8 @@ export function validateBoqItems(items) {
   }
 
   const errors = [];
+  const exceedsLineItemLimit = items.length > MAX_BOQ_LINE_ITEMS;
+  if (exceedsLineItemLimit) errors.push(`items must contain no more than ${MAX_BOQ_LINE_ITEMS} line items`);
   const results = Array.from(items, (item, index) => {
     const result = validateBoqItem(item);
     result.errors.forEach((error) => {
@@ -449,6 +455,13 @@ export function validateBoqItems(items) {
       };
     })
   );
+  if (exceedsLineItemLimit) {
+    issues.push({
+      index: null,
+      field: "items",
+      message: `A BOQ document can contain up to ${MAX_BOQ_LINE_ITEMS} line items.`,
+    });
+  }
 
   let classification = results.length === 0
     ? "incomplete"
@@ -461,6 +474,8 @@ export function validateBoqItems(items) {
       : results.some((result) => result.classification === "incomplete")
         ? "incomplete"
         : "complete";
+
+  if (exceedsLineItemLimit) classification = "invalid";
 
   const totals = calculateBoqTotals(items.map(normalizeBoqItem));
   if (!totals.arithmeticValid) {

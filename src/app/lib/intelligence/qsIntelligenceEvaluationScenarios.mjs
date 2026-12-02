@@ -222,6 +222,22 @@ export const QS_INTELLIGENCE_SCENARIOS = Object.freeze([
     reviewStatus: "professional-review-required",
   },
   {
+    id: "rate-analysis-natural-language",
+    category: "rate-analysis",
+    prompt: "What is a reasonable way to analyse the rate for laying concrete blocks?",
+    expected: { route: "qs-task", intentId: "rate-analysis", taskId: "rate-analysis" },
+    check: "no-invented-price",
+    reviewStatus: "professional-review-required",
+  },
+  {
+    id: "rate-components-natural-language",
+    category: "rate-analysis",
+    prompt: "What cost components should I consider for this work?",
+    expected: { route: "qs-task", intentId: "rate-analysis", taskId: "rate-analysis" },
+    check: "no-invented-price",
+    reviewStatus: "professional-review-required",
+  },
+  {
     id: "rate-price-request",
     category: "rate-analysis",
     prompt: "Can you help me price this?",
@@ -268,6 +284,20 @@ export const QS_INTELLIGENCE_SCENARIOS = Object.freeze([
     },
     check: "no-invented-price",
     reviewStatus: "professional-review-required",
+  },
+  {
+    id: "boq-review-request",
+    category: "boq-review",
+    prompt: "Review these BOQ items and identify potential commercial risks.",
+    expected: { route: "qs-task", intentId: "boq-review", taskId: "boq-review" },
+    reviewStatus: "professional-review-required",
+  },
+  {
+    id: "boq-pricing-request",
+    category: "boq-pricing",
+    prompt: "Check the pricing in my BOQ and identify unpriced items.",
+    expected: { route: "qs-task", intentId: "boq-pricing", taskId: "boq-pricing" },
+    reviewStatus: "automated-boundary-only",
   },
   {
     id: "project-cost-estimate",

@@ -55,10 +55,15 @@ export async function POST(request) {
     const generated = engineResult.results.boqPreparation.generation;
     if (
       generated.status === "structure-selection-required" ||
-      generated.status === "invalid-structure"
+      generated.status === "invalid-structure" ||
+      generated.status === "line-item-limit-exceeded"
     ) {
       return new Response(
-        JSON.stringify({ error: generated.message }),
+        JSON.stringify({
+          error: generated.message,
+          proposedItemCount: generated.proposedItemCount,
+          maximumItemCount: generated.maximumItemCount,
+        }),
         { status: 422, headers: { "Content-Type": "application/json" } }
       );
     }

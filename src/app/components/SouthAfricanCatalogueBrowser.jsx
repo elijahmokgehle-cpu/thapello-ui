@@ -6,7 +6,7 @@ import {
   searchSouthAfricanBuildingItems,
 } from "../lib/boq/southAfricanBuildingCatalogue";
 
-export default function SouthAfricanCatalogueBrowser({ onAddItem }) {
+export default function SouthAfricanCatalogueBrowser({ onAddItem, maxItemsReached = false }) {
   const [query, setQuery] = useState("");
   const [sectionId, setSectionId] = useState("");
   const [selectedItemId, setSelectedItemId] = useState("");
@@ -19,7 +19,9 @@ export default function SouthAfricanCatalogueBrowser({ onAddItem }) {
     if (!selectedItem) return;
     const added = onAddItem(selectedItem.id);
     setFeedback(
-      added
+      added === "limit"
+        ? "This document has reached its 50-line-item limit. Create a separate document or work package for additional items."
+        : added
         ? `${selectedItem.id} added to the BOQ. Enter its quantity and complete the bracketed description details.`
         : `${selectedItem.id} is already in the BOQ with the same catalogue description. Edit that row or its description before adding another instance.`
     );
@@ -157,10 +159,10 @@ export default function SouthAfricanCatalogueBrowser({ onAddItem }) {
             </div>
           </dl>
           <div className="catalogue-browser__actions">
-            <button type="button" className="button-primary" onClick={addSelectedItem}>
-              Add selected item to BOQ
+            <button type="button" className="button-primary" onClick={addSelectedItem} disabled={maxItemsReached}>
+              {maxItemsReached ? "50-item document limit reached" : "Add selected item to BOQ"}
             </button>
-            <span>Quantity and pricing remain unentered until you provide them.</span>
+            <span>{maxItemsReached ? "Create another document or work package for additional items." : "Quantity and pricing remain unentered until you provide them."}</span>
           </div>
           {feedback && <p role="status">{feedback}</p>}
         </article>

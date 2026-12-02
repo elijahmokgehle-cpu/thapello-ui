@@ -176,6 +176,7 @@ export function createConversationContext() {
     projectInformation: {},
     projectContextSnapshot: {},
     projectFactLedger: {},
+    guidedConstruction: null,
     projectConflicts: [],
     history: [],
     outstandingQuestions: [],
@@ -221,6 +222,81 @@ export function confirmProjectFact(conversationContext, field) {
       },
     },
   };
+}
+
+export function adoptConfirmedProjectFacts(conversationContext, {
+  projectSnapshot = {},
+  confirmedValues = {},
+  sourceReference = "guided-project-preparation",
+} = {}) {
+  if (!isObject(conversationContext)) {
+    throw new TypeError("conversationContext must be an object.");
+  }
+  if (!isObject(projectSnapshot) || !isObject(confirmedValues)) {
+    throw new TypeError("Confirmed project information must be objects.");
+  }
+  const next = {
+    ...createConversationContext(),
+    ...conversationContext,
+    projectInformation: cloneProjectInformation(conversationContext.projectInformation),
+    projectContextSnapshot: cloneProjectInformation(conversationContext.projectContextSnapshot),
+    projectFactLedger: isObject(conversationContext.projectFactLedger)
+      ? { ...conversationContext.projectFactLedger }
+      : {},
+    establishedAnswers: isObject(conversationContext.establishedAnswers)
+      ? { ...conversationContext.establishedAnswers }
+      : {},
+    answerHistory: Array.isArray(conversationContext.answerHistory)
+      ? [...conversationContext.answerHistory]
+      : [],
+  };
+
+  for (const [field, value] of Object.entries(confirmedValues)) {
+    const existing = next.projectFactLedger[field];
+    if (existing?.status === "conflicting-user-statement") {
+      throw new Error(`Resolve the conflicting ${field} information before confirming it in the project profile.`);
+    }
+    const prior = existing?.value ?? next.projectContextSnapshot[field];
+    if (prior !== undefined && String(prior) !== String(value)) {
+      next.answerHistory.push({
+        field,
+        value,
+        previousValue: prior,
+        source: "guided-project-confirmation",
+        message: null,
+      });
+    }
+    next.projectInformation[field] = value;
+    next.projectContextSnapshot[field] = projectSnapshot[field] ?? value;
+    if (value === "" || value === null || value === undefined) {
+      delete next.projectFactLedger[field];
+      delete next.establishedAnswers[field];
+      continue;
+    }
+    next.projectFactLedger[field] = {
+      ...(existing?.conflictResolutionStatus === "resolved-by-user"
+        ? {
+            conflictResolutionStatus: existing.conflictResolutionStatus,
+            conflictingValues: existing.conflictingValues,
+            conflictHistory: existing.conflictHistory,
+            resolutionHistory: existing.resolutionHistory,
+          }
+        : {}),
+      value,
+      source: "guided-project-confirmation",
+      sourceReference,
+      message: null,
+      status: "user-provided",
+      userConfirmationStatus: "confirmed-by-user",
+      verificationStatus: "not-independently-verified",
+    };
+    next.establishedAnswers[field] = value;
+  }
+  next.projectContextSnapshot = {
+    ...next.projectContextSnapshot,
+    ...projectSnapshot,
+  };
+  return next;
 }
 
 export function questionItems(result) {
@@ -342,6 +418,15 @@ function fieldAliases(fieldId) {
 export function associateClarificationAnswer(text, outstandingQuestions) {
   const answers = {};
   const ambiguous = [];
+  const message = typeof text === "string" ? text.trim() : "";
+  if (
+    message.length === 0 ||
+    message.length > 120 ||
+    /[?]/.test(message) ||
+    /^\s*(?:what|why|how|who|when|where|which|is|are|am|do|does|did|will|should|would|can|could|define|explain|tell me)\b/i.test(message)
+  ) {
+    return { answers, ambiguous };
+  }
   const questions = Array.isArray(outstandingQuestions)
     ? outstandingQuestions
     : [];
@@ -406,6 +491,7 @@ export function continueConversationRequest({
   requestedTaskId,
   allowFactExtraction = true,
   allowTaskChange = true,
+  allowClarificationAnswer = true,
 } = {}) {
   const context = isObject(conversationContext)
     ? {
@@ -490,8 +576,8 @@ export function continueConversationRequest({
     const projectValueChanged = previouslyPresent
       ? previousProjectContext[field] !== value
       : value !== "" && value !== null && value !== undefined;
+    const existingFact = context.projectFactLedger[field];
     if (projectValueChanged) {
-      const existingFact = context.projectFactLedger[field];
       if (existingFact?.status === "conflicting-user-statement") {
         if (value === "" || value === null || value === undefined) {
           delete accumulatedProject[field];
@@ -552,7 +638,7 @@ export function continueConversationRequest({
   }
   context.projectContextSnapshot = currentProjectContext;
 
-  const association = context.taskId
+  const association = context.taskId && allowClarificationAnswer
     ? associateClarificationAnswer(text, context.outstandingQuestions)
     : { answers: {}, ambiguous: [] };
 

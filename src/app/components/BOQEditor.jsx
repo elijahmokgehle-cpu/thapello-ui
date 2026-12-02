@@ -40,6 +40,7 @@ export default function BOQEditor({
   intelligenceProfile,
   projectContext = {},
   benchmarks = [],
+  maxItemsReached = false,
 }) {
   const [activePricingIndex, setActivePricingIndex] = useState(null);
   const requestSummary = summarizePricingRequests(boq);
@@ -879,7 +880,10 @@ export default function BOQEditor({
         </div>
 
         <div className="boq-section__footer">
-          <button type="button" className="button-secondary" onClick={addItem}>Add BOQ item <span aria-hidden="true">+</span></button>
+          <button type="button" className="button-secondary" onClick={addItem} disabled={maxItemsReached}>
+            {maxItemsReached ? "50-item limit reached" : "Add BOQ item"} {!maxItemsReached && <span aria-hidden="true">+</span>}
+          </button>
+          {maxItemsReached && <p role="status">This document has reached 50 line items. Create a separate document or work package for additional items.</p>}
         </div>
       </section>
     </>

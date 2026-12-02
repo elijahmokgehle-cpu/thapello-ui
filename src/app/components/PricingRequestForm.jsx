@@ -8,6 +8,7 @@ export default function PricingRequestForm({
   setQuantity,
   setUnit,
   addPricingRequest,
+  maxItemsReached = false,
 }) {
   return (
     <section className="rate-entry" aria-labelledby="rate-entry-title">
@@ -56,8 +57,9 @@ export default function PricingRequestForm({
             <option value="t">t</option>
             <option value="item">item</option>
           </select>
-          <button type="submit">Start pricing review <span aria-hidden="true">→</span></button>
+          <button type="submit" disabled={maxItemsReached}>{maxItemsReached ? "50-item limit reached" : <>Start pricing review <span aria-hidden="true">→</span></>}</button>
         </div>
+        {maxItemsReached && <p role="status">Create a separate document or work package for additional line items.</p>}
       </form>
     </section>
   );

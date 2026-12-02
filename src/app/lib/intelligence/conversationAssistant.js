@@ -31,7 +31,7 @@ const TASK_RULES = [
     intentId: "rate-analysis",
     taskId: "rate-analysis",
     pattern:
-      /\b(?:rate analysis|rate build[- ]?up|benchmark(?:ing)?|market rate|reasonable rate|price (?:this|that|it)|help me price|how much (?:should|would) i allow|break down\b.{0,60}\b(?:cost|rate)|build up\b.{0,60}\brate)\b/i,
+      /\b(?:rate analysis|analyse\b.{0,40}\brate|analyze\b.{0,40}\brate|review\b.{0,40}\brate|explain\b.{0,40}\brate|rate build[- ]?up|benchmark(?:ing)?|market rate|reasonable rate|price (?:this|that|it)|help me price|how much (?:should|would) i allow|what (?:cost )?components should i consider (?:for|in) this work|what goes into\b.{0,40}\brate|break down\b.{0,60}\b(?:cost|rate)|build up\b.{0,60}\brate)\b/i,
   },
   {
     intentId: "tender-quotation-evaluation",
@@ -44,12 +44,6 @@ const TASK_RULES = [
     taskId: "construction-document-review",
     pattern:
       /\b(?:review|analyse|analyze|check|compare|summari[sz]e)\b.{0,80}\b(?:documents?|drawings?|specifications?|files?)\b|\b(?:document|drawing|specification) review\b/i,
-  },
-  {
-    intentId: "boq-preparation",
-    taskId: "boq-preparation",
-    pattern:
-      /\b(?:boq|bill of quantities|schedule of quantities)\b/i,
   },
   {
     intentId: "quantity-measurement",
@@ -135,6 +129,7 @@ function isEducationQuestion(text) {
 function isPriorResultExplanation(text, conversationContext) {
   return Boolean(
     conversationContext?.taskId &&
+    conversationContext?.latestResult?.understood?.taskId === conversationContext.taskId &&
     /^\s*(?:can you explain|explain|break down|show me)\b/i.test(text) &&
     /\b(?:this|that|the previous|my (?:boq|rate|calculation|item)|the (?:calculation|rate|item|result))\b/i.test(text)
   );
@@ -239,7 +234,8 @@ export function understandConversationIntent({
   );
   if (
     isEducationQuestion(request) &&
-    /\b(?:(?:current|market|reasonable|going)\s+rate|rate\s+for)\b/i.test(request) &&
+    (/\b(?:(?:current|market|reasonable|going)\s+rate|rate\s+for)\b/i.test(request) ||
+      /\bwhat (?:cost )?components should i consider (?:for|in) this work\b/i.test(request)) &&
     rateRule?.pattern.test(request)
   ) {
     return {
@@ -254,7 +250,7 @@ export function understandConversationIntent({
       taskId: conversationContext.taskId,
       route: "follow-up",
       resolution: "active-conversation-context",
-      followUpKind: "task-reference",
+      followUpKind: "result-explanation",
     };
   }
   if (isEducationQuestion(request)) {
@@ -265,6 +261,28 @@ export function understandConversationIntent({
       resolution: termResult.status,
       termResult,
     };
+  }
+
+  const boqMention = /\b(?:boq|bill of quantities|schedule of quantities)\b/i.test(request);
+  if (boqMention) {
+    const explicitBoqReview = /\b(?:review|inspect|audit)\b.{0,60}\b(?:the )?(?:boq|bill of quantities)\b|\b(?:boq|bill of quantities)\b.{0,50}\b(?:review|quality check|completeness)\b/i.test(request);
+    const explicitBoqPricing = /\b(?:price|pricing|rates?|unpriced)\b.{0,60}\b(?:the )?(?:boq|bill of quantities|items?)\b|\b(?:boq|bill of quantities)\b.{0,60}\b(?:price|pricing|unpriced|rates?)\b/i.test(request);
+    const boqWorkflow = explicitBoqReview
+      ? { intentId: "boq-review", taskId: "boq-review" }
+      : explicitBoqPricing
+        ? { intentId: "boq-pricing", taskId: "boq-pricing" }
+        : /\bcheck\b.{0,60}\b(?:the )?(?:boq|bill of quantities)\b/i.test(request)
+          ? { intentId: "boq-review", taskId: "boq-review" }
+        : /\b(?:prepare|create|generate|build|draft)\b/i.test(request)
+          ? { intentId: "boq-preparation", taskId: "boq-preparation" }
+          : null;
+    if (boqWorkflow) {
+      return {
+        ...boqWorkflow,
+        route: "qs-task",
+        resolution: "deterministic-pattern",
+      };
+    }
   }
 
   const taskMatches = TASK_RULES.filter(({ pattern }) => pattern.test(request));
@@ -580,6 +598,56 @@ function taskResponse(intent, result, conversationContext, text) {
   }
 
   const taskId = result.understood?.taskId;
+  if (intent?.followUpKind === "result-explanation") {
+    if (taskId === "boq-pricing") {
+      const pricing = result.results?.boqPricing?.pricing;
+      return {
+        message: pricing
+          ? `The previous BOQ pricing assessment classified the supplied rows as ${pricing.classification}. It calculated ${pricing.confirmedGrandTotal !== null ? `a confirmed total of ${result.results.boqPricing.currency || ""} ${Number(pricing.confirmedGrandTotal).toFixed(2)}` : `a provisional subtotal of ${pricing.provisionalSubtotal ?? "not available"}`}. Outstanding rows and validation findings remain as reported; no rates were added.`
+          : "The previous BOQ assessment did not contain a pricing calculation to explain.",
+        evidenceClass: "calculated-or-assessed",
+      };
+    }
+    if (taskId === "boq-review") {
+      const findings = result.results?.boqReview?.findings || [];
+      return {
+        message: `The previous BOQ review returned ${findings.length} screening finding${findings.length === 1 ? "" : "s"}. These cover validation, possible exact duplicates and pricing status; they do not determine omitted scope and require QS review.`,
+        evidenceClass: "task-assessment",
+      };
+    }
+    const buildUp = result.results?.rateAnalysis?.rateBuildUp;
+    const calculation = buildUp?.calculation;
+    if (buildUp && calculation) {
+      const componentLines = (calculation.components || []).map((component) =>
+        `${component.description || component.category}: ${component.currency || calculation.currency || ""} ${Number(component.extendedAmount ?? component.extendedCost ?? component.total ?? 0).toFixed(2)}`
+      );
+      const hasFinalRate = typeof calculation.rate === "number" &&
+        Number.isFinite(calculation.rate);
+      const hasProvisionalRate = typeof calculation.provisionalRate === "number" &&
+        Number.isFinite(calculation.provisionalRate);
+      const total = hasFinalRate
+        ? `${calculation.currency || ""} ${calculation.rate.toFixed(2)} per ${calculation.outputUnit || "unit not stated"}`
+        : hasProvisionalRate
+          ? `a provisional ${calculation.currency || ""} ${calculation.provisionalRate.toFixed(2)} per ${calculation.outputUnit || "unit not stated"}`
+          : "no supported total rate is available";
+      const qualification = hasFinalRate
+        ? "The supplied inputs remain unverified."
+        : hasProvisionalRate
+          ? "This amount remains provisional and is not a confirmed rate; component applicability and pricing context remain qualified."
+          : "Missing or unresolved inputs prevent a supported total; no value has been inferred.";
+      return {
+        message: `The previous build-up used these supplied components: ${componentLines.join("; ") || "no applicable component amounts were supplied"}. Its calculated result was ${total}. ${qualification}${buildUp.missingInformation?.length ? ` Outstanding information: ${buildUp.missingInformation.map(({ reason }) => reason).join("; ")}` : ""}`,
+        evidenceClass: hasProvisionalRate && !hasFinalRate
+          ? "provisional-calculation-from-user-supplied-inputs"
+          : "calculated-from-user-supplied-inputs",
+      };
+    }
+    return {
+      message: "The previous rate assessment did not contain a supported component calculation to explain. No rate or component value has been inferred.",
+      followUp: "Provide the item, unit, currency and component quantities and rates to prepare a supported build-up.",
+      evidenceClass: "missing-information",
+    };
+  }
   if (
     intent?.followUpKind === "scope-reference" &&
     taskId === "boq-preparation"
@@ -603,6 +671,8 @@ function taskResponse(intent, result, conversationContext, text) {
   const taskIntentId = intent?.intentId === "follow-up"
     ? {
         "boq-preparation": "boq-preparation",
+        "boq-review": "boq-review",
+        "boq-pricing": "boq-pricing",
         "scope-assessment": "scope-assessment",
         "rate-analysis": "rate-analysis",
         "cost-estimating": "cost-planning-estimating",
@@ -628,6 +698,54 @@ function taskResponse(intent, result, conversationContext, text) {
   );
   const opening = [acknowledgement, taskOpeningText].filter(Boolean).join(" ");
   const next = nextQuestion(result, conversationContext);
+  if (taskId === "scope-assessment") {
+    const count = result.results?.scope?.suggestions?.length || 0;
+    return {
+      message:
+        `${opening} The current review surfaced ${count} candidate scope item${count === 1 ? "" : "s"}. They are prompts for QS review, not a complete or contractually confirmed scope.`,
+      evidenceClass: "task-assessment",
+    };
+  }
+
+  if (taskId === "boq-review") {
+    const findings = result.results?.boqReview?.findings || [];
+    return {
+      message: `${opening} I checked the supplied BOQ for contract validation issues, possible repeated items, and incomplete or provisional pricing. The findings are review cues; they do not certify the BOQ or establish omitted scope.`,
+      ...(findings.length ? { followUp: `I found ${findings.length} item${findings.length === 1 ? "" : "s"} requiring attention; see the review details below.` } : {}),
+      evidenceClass: "task-assessment",
+    };
+  }
+
+  if (taskId === "boq-pricing") {
+    const pricing = result.results?.boqPricing?.pricing;
+    const totalLabel = pricing?.classification === "complete"
+      ? `The supplied BOQ has a confirmed calculated total of ${pricing.currency || ""} ${Number(pricing.confirmedGrandTotal).toFixed(2)}.`
+      : pricing?.provisionalSubtotal !== null && pricing?.provisionalSubtotal !== undefined
+        ? `The known provisional subtotal is ${pricing.currency || ""} ${Number(pricing.provisionalSubtotal).toFixed(2)}; unresolved pricing remains outside a confirmed total.`
+        : "A confirmed total is unavailable from the supplied BOQ pricing.";
+    return {
+      message: `${opening} ${totalLabel} No missing rates were inferred and no BOQ values were changed.`,
+      evidenceClass: "task-assessment",
+    };
+  }
+
+  if (taskId === "rate-analysis" && result.results?.rateAnalysis?.rateBuildUp) {
+    const buildUp = result.results.rateAnalysis.rateBuildUp;
+    const calculation = buildUp.calculation;
+    if (calculation?.rate !== undefined && calculation?.rate !== null && calculation?.currency) {
+      return {
+        message: `${opening} The supplied components calculate to ${calculation.currency} ${Number(calculation.rate).toFixed(2)} per ${calculation.outputUnit || "unit not stated"}. Component inputs remain supplied and unverified; check the included components, specification, location, pricing date, and source references before relying on the result.`,
+        evidenceClass: "calculated-from-user-supplied-inputs",
+      };
+    }
+    if (calculation?.provisionalRate !== undefined && calculation?.provisionalRate !== null && calculation?.currency) {
+      return {
+        message: `${opening} The supplied components produce a provisional rate of ${calculation.currency} ${Number(calculation.provisionalRate).toFixed(2)} per ${calculation.outputUnit || "unit not stated"}. Unresolved applicability or pricing context prevents a confirmed rate; the supplied inputs are not independently verified.`,
+        evidenceClass: "provisional-calculation-from-user-supplied-inputs",
+      };
+    }
+  }
+
   if (result.status === "request-information" && next) {
     return {
       message: opening,
@@ -646,15 +764,6 @@ function taskResponse(intent, result, conversationContext, text) {
     return {
       message:
         `${opening} The remaining gaps have already been raised, so I'll keep them unresolved and proceed only with information you provide.`,
-      evidenceClass: "task-assessment",
-    };
-  }
-
-  if (taskId === "scope-assessment") {
-    const count = result.results?.scope?.suggestions?.length || 0;
-    return {
-      message:
-        `${opening} The current review surfaced ${count} candidate scope item${count === 1 ? "" : "s"}. They are prompts for QS review, not a complete or contractually confirmed scope.`,
       evidenceClass: "task-assessment",
     };
   }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   CONVERSATION_MODEL_PROVIDER_STATUS,
+  composeConversationalResponse,
   understandConversationIntent,
 } from "./conversationAssistant.js";
 import { submitConversationRequest } from "./conversationQsService.js";
@@ -37,11 +38,58 @@ test("common rate-analysis phrasings route to the existing deterministic rate ta
     "How do I build up a concrete rate?",
   ];
 
+  requests.push(
+    "What is a reasonable way to analyse the rate for laying concrete blocks?",
+    "What cost components should I consider for this work?",
+  );
+
   for (const text of requests) {
     const intent = understandConversationIntent({ text });
     assert.equal(intent.intentId, "rate-analysis", text);
     assert.equal(intent.route, "qs-task", text);
   }
+});
+
+test("rate result explanations distinguish null, undefined, zero, provisional, and final rates", () => {
+  const explain = (calculation) => composeConversationalResponse({
+    text: "Explain the components in that rate build-up.",
+    intent: { intentId: "follow-up", route: "follow-up", followUpKind: "result-explanation" },
+    result: {
+      status: "assessed",
+      understood: { taskId: "rate-analysis" },
+      results: { rateAnalysis: { rateBuildUp: { status: "provisional", calculation: { currency: "ZAR", outputUnit: "m2", components: [], ...calculation } } } },
+    },
+  });
+
+  const nullFinal = explain({ rate: null, provisionalRate: 210 });
+  assert.match(nullFinal.message, /provisional ZAR 210\.00 per m2/);
+  assert.match(nullFinal.message, /not a confirmed rate/);
+
+  const undefinedFinal = explain({ rate: undefined, provisionalRate: 210 });
+  assert.match(undefinedFinal.message, /provisional ZAR 210\.00 per m2/);
+
+  const finalZero = explain({ rate: 0, provisionalRate: null });
+  assert.match(finalZero.message, /calculated result was ZAR 0\.00 per m2/);
+  assert.doesNotMatch(finalZero.message, /provisional ZAR/);
+
+  const provisionalZero = explain({ rate: null, provisionalRate: 0 });
+  assert.match(provisionalZero.message, /provisional ZAR 0\.00 per m2/);
+
+  const noTotal = explain({ rate: null, provisionalRate: undefined });
+  assert.match(noTotal.message, /no supported total rate is available/);
+  assert.match(noTotal.message, /no value has been inferred/);
+});
+
+test("BOQ review and pricing requests route to distinct existing specialist workflows", () => {
+  const review = understandConversationIntent({
+    text: "Review these BOQ items and identify potential commercial risks.",
+  });
+  const pricing = understandConversationIntent({
+    text: "Check the pricing in my BOQ and identify unpriced items.",
+  });
+
+  assert.equal(review.taskId, "boq-review");
+  assert.equal(pricing.taskId, "boq-pricing");
 });
 
 test("intent routing covers project, document, cost, risk, source, contract, VE and deliverable requests", () => {

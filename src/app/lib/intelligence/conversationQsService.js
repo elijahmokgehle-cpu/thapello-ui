@@ -1,4 +1,6 @@
 import { processQsTask } from "./qsTaskEngine.js";
+import { RATE_BUILD_UP_CATEGORIES } from "./calculateRateBuildUp.js";
+import { serializeBoqItems } from "../boq/boqItemContract.js";
 import { normalizeDocumentContext } from "./conversationDocumentContext.js";
 import {
   continueConversationRequest,
@@ -15,6 +17,137 @@ function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function normalizeMatchText(value) {
+  return typeof value === "string"
+    ? value.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ")
+    : "";
+}
+
+function matchRateBoqItem(text, items) {
+  const request = normalizeMatchText(text);
+  const matches = items
+    .map((item, index) => ({ item, index, name: normalizeMatchText(item?.name) }))
+    .filter(({ name }) => name && request.includes(name));
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) {
+    const longest = Math.max(...matches.map(({ name }) => name.length));
+    const mostSpecific = matches.filter(({ name }) => name.length === longest);
+    return mostSpecific.length === 1 ? mostSpecific[0] : null;
+  }
+  if (items.length === 1 && /\b(?:this|that|selected|active)\s+(?:boq\s+)?item\b/i.test(text)) {
+    return { item: items[0], index: 0, name: normalizeMatchText(items[0]?.name) };
+  }
+  return null;
+}
+
+function rateRequestForBoqItem(item, projectContext) {
+  return {
+    description: item.name || null,
+    unit: item.unit || null,
+    specification: item.specification || null,
+    currency: item.currency || projectContext.currency || null,
+    pricingDate: item.pricingDate || projectContext.pricingDate || null,
+    location: item.location || projectContext.location || null,
+    projectContext: {
+      currency: item.currency || projectContext.currency || null,
+      pricingDate: item.pricingDate || projectContext.pricingDate || null,
+      location: item.location || projectContext.location || null,
+    },
+  };
+}
+
+function rateBuildUpForBoqItem(item, index, projectContext) {
+  if (item?.pricingBasis !== "components") return null;
+  const unit = typeof item.unit === "string" ? item.unit.trim() : "";
+  const currency = item.currency || projectContext.currency;
+  if (!unit || typeof currency !== "string" || !currency.trim()) return null;
+
+  const fieldsByCategory = {
+    materials: "materialRate",
+    labour: "labourRate",
+    "other-direct": "otherCost",
+  };
+  const componentApplicability = Object.fromEntries(
+    RATE_BUILD_UP_CATEGORIES.map((category) => {
+      const field = fieldsByCategory[category];
+      if (!field) return [category, "unresolved"];
+      const state = item.componentApplicability?.[field];
+      return [category, ["applicable", "not_applicable", "unresolved"].includes(state)
+        ? state
+        : "unresolved"];
+    })
+  );
+  const components = Object.entries(fieldsByCategory)
+    .filter(([category]) => componentApplicability[category] === "applicable")
+    .filter(([, field]) => item[field] !== undefined && item[field] !== "")
+    .map(([category, field]) => ({
+      category,
+      description: `${category} input from BOQ item ${item.id || index + 1}`,
+      quantity: 1,
+      unit,
+      rateUnit: unit,
+      rate: item[field],
+      currency,
+      pricingDate: item.pricingDate || projectContext.pricingDate || undefined,
+      location: item.location || projectContext.location || undefined,
+      appliesToSpecification: item.specification || undefined,
+      sourceName: "User-supplied BOQ component input",
+      sourceReference: `boq.items[${index}].${field}`,
+      sourceType: "user-provided",
+    }));
+
+  return {
+    outputQuantity: 1,
+    outputUnit: unit,
+    currency,
+    pricingDate: item.pricingDate || projectContext.pricingDate || undefined,
+    location: item.location || projectContext.location || undefined,
+    specification: item.specification || undefined,
+    componentApplicability,
+    components,
+    ...(item.marginPercent !== undefined ? { marginPercent: item.marginPercent } : {}),
+  };
+}
+
+function canonicalizeContextValue(value) {
+  if (value === null) return ["null"];
+  if (value === undefined) return ["undefined"];
+  if (typeof value === "number") return ["number", String(value)];
+  if (typeof value === "string") return ["string", value];
+  if (typeof value === "boolean") return ["boolean", value];
+  if (Array.isArray(value)) {
+    return ["array", Array.from({ length: value.length }, (_, index) =>
+      Object.prototype.hasOwnProperty.call(value, index)
+        ? canonicalizeContextValue(value[index])
+        : ["array-hole"]
+    )];
+  }
+  if (isObject(value)) {
+    return ["object", Object.keys(value).sort().map((key) =>
+      [key, canonicalizeContextValue(value[key])]
+    )];
+  }
+  return [typeof value, String(value)];
+}
+
+function workflowContextKey(
+  projectContext,
+  items,
+  workflowContextId = null,
+  sections = [],
+  projectInformation = {},
+  conflicts = []
+) {
+  return JSON.stringify(canonicalizeContextValue({
+    workflowContextId,
+    project: projectContext,
+    projectInformation,
+    conflicts,
+    boq: serializeBoqItems(items),
+    sections,
+  }));
+}
+
 function buildUpdatedConversationContext({
   result,
   continuity,
@@ -23,6 +156,7 @@ function buildUpdatedConversationContext({
   selectedTaskId,
   intent,
   conversationResponse,
+  workflowKey,
 }) {
   const context = continuity.context;
   const history = [
@@ -41,6 +175,18 @@ function buildUpdatedConversationContext({
   context.projectInformation = { ...continuity.accumulatedProject };
   context.latestIntent = intent.intentId || intent.route;
   context.latestAssistantResponse = conversationResponse;
+  if (!result && ["education", "guidance"].includes(intent.route)) {
+    context.latestResult = null;
+    context.latestResultWorkflowKey = null;
+  } else if (!context.latestResult) {
+    context.latestResultWorkflowKey = null;
+  } else if (
+    context.latestResult &&
+    context.latestResultWorkflowKey !== workflowKey
+  ) {
+    context.latestResult = null;
+    context.latestResultWorkflowKey = null;
+  }
   context.projectConflicts = continuity.conflicts;
 
   if (conversationResponse.followUpKey) {
@@ -64,7 +210,7 @@ function buildUpdatedConversationContext({
       null;
     context.originalRequest =
       context.originalRequest || continuity.requestText || text;
-    context.outstandingQuestions = questionItems(result).map((question) =>
+    if (intent.followUpKind !== "result-explanation") context.outstandingQuestions = questionItems(result).map((question) =>
       isObject(question)
         ? {
             fieldId: question.fieldId || question.field || null,
@@ -81,6 +227,7 @@ function buildUpdatedConversationContext({
       ? [...result.evidence.calculations]
       : [];
     context.latestResult = result;
+    context.latestResultWorkflowKey = workflowKey;
   }
 
   context.latestStatus =
@@ -98,6 +245,8 @@ function intentForTaskResult(result, originalIntent) {
   }
   const intentIds = {
     "boq-preparation": "boq-preparation",
+    "boq-review": "boq-review",
+    "boq-pricing": "boq-pricing",
     "scope-assessment": "scope-assessment",
     "rate-analysis": "rate-analysis",
     "cost-estimating": "cost-planning-estimating",
@@ -125,6 +274,10 @@ export function submitConversationRequest({
   conversationContext,
   projectContext = {},
   existingItems = [],
+  existingSections = [],
+  rateRequest,
+  rateBuildUp,
+  workflowContextId = null,
   documents = [],
   informationRecords = [],
   documentContext,
@@ -167,6 +320,9 @@ export function submitConversationRequest({
   if (!Array.isArray(existingItems)) {
     throw new TypeError("existingItems must be an array.");
   }
+  if (!Array.isArray(existingSections)) {
+    throw new TypeError("existingSections must be an array.");
+  }
   if (!Array.isArray(documents)) {
     throw new TypeError("documents must be an array.");
   }
@@ -198,6 +354,11 @@ export function submitConversationRequest({
   const requestedTaskId = explicitTaskId ||
     (initialIntent.route === "qs-task" ? initialIntent.taskId : null) ||
     (initialIntent.route === "follow-up" ? initialIntent.taskId : null);
+  const isResultExplanation = initialIntent.followUpKind === "result-explanation" || Boolean(
+    conversationContext?.latestResult &&
+    /^\s*(?:can you explain|explain|break down|show me)\b/i.test(text) &&
+    /\b(?:this|that|the previous|my (?:boq|rate|calculation|item)|the (?:calculation|rate|item|result))\b/i.test(text)
+  );
   const continuity = continueConversationRequest({
     text: text.trim(),
     projectContext,
@@ -206,14 +367,32 @@ export function submitConversationRequest({
     conversationContext,
     requestedTaskId,
     allowFactExtraction:
-      ["qs-task", "follow-up"].includes(initialIntent.route) ||
-      initialIntent.intentId === "professional-deliverable",
+      !isResultExplanation && (
+        ["qs-task", "follow-up"].includes(initialIntent.route) ||
+        initialIntent.intentId === "professional-deliverable"
+      ),
     allowTaskChange:
       explicitTaskId !== null ||
       !["education", "guidance", "clarification", "follow-up"].includes(
         initialIntent.route
       ),
+    allowClarificationAnswer:
+      initialIntent.followUpKind === "clarification-answer",
   });
+  const currentWorkflowKey = workflowContextKey(
+    projectContext,
+    existingItems,
+    workflowContextId,
+    existingSections,
+    continuity.accumulatedProject,
+    continuity.conflicts
+  );
+  const reusableResult = isResultExplanation &&
+    conversationContext?.latestResult &&
+    conversationContext.latestResultWorkflowKey === currentWorkflowKey &&
+    conversationContext.latestResult.understood?.taskId === conversationContext.taskId
+      ? conversationContext.latestResult
+      : null;
   const selectedTaskId =
     explicitTaskId ||
     (initialIntent.route === "qs-task" ? initialIntent.taskId : null) ||
@@ -221,6 +400,7 @@ export function submitConversationRequest({
     continuity.taskChange ||
     null;
   const shouldRunTaskEngine =
+    !isResultExplanation &&
     continuity.newConflicts.length === 0 &&
     (
       Boolean(explicitTaskId) ||
@@ -228,8 +408,33 @@ export function submitConversationRequest({
         initialIntent.route
       )
     );
-  let result = null;
-  if (shouldRunTaskEngine) {
+  let result = reusableResult;
+  if (shouldRunTaskEngine && !reusableResult) {
+    const rateRequestText = selectedTaskId === "rate-analysis" &&
+      initialIntent.followUpKind === "clarification-answer"
+        ? continuity.requestText
+        : text;
+    const rateProjectContext = {
+      ...projectContext,
+      ...continuity.accumulatedProject,
+    };
+    const rateItemMatch = selectedTaskId === "rate-analysis"
+      ? matchRateBoqItem(rateRequestText, existingItems)
+      : null;
+    const selectedItems = selectedTaskId === "boq-review" ||
+      selectedTaskId === "boq-pricing" ||
+      selectedTaskId === "cost-estimating" ||
+      selectedTaskId === "cost-planning-control"
+        ? existingItems
+        : selectedTaskId === "rate-analysis"
+          ? (rateItemMatch ? [rateItemMatch.item] : [])
+          : existingItems;
+    const selectedRateRequest = rateRequest || (rateItemMatch
+      ? rateRequestForBoqItem(rateItemMatch.item, rateProjectContext)
+      : null);
+    const selectedRateBuildUp = rateBuildUp || (rateItemMatch
+      ? rateBuildUpForBoqItem(rateItemMatch.item, rateItemMatch.index, rateProjectContext)
+      : null);
     const taskInput = {
       request: continuity.latestRequestText,
       projectInformation: continuity.accumulatedProject,
@@ -239,6 +444,15 @@ export function submitConversationRequest({
         ? { structureId: projectContext.selectedBoqStructureId.trim() }
         : {}),
       existingItems,
+      existingSections,
+      items: selectedItems,
+      sections: existingSections,
+      ...(selectedTaskId === "rate-analysis" && selectedRateRequest
+        ? { rateRequest: selectedRateRequest }
+        : {}),
+      ...(selectedTaskId === "rate-analysis" && selectedRateBuildUp
+        ? { rateBuildUp: selectedRateBuildUp }
+        : {}),
       documents: unsupportedDocumentRequest ? [] : usableDocuments,
       informationRecords,
     };
@@ -311,18 +525,26 @@ export function submitConversationRequest({
         retrieval,
       });
   const baseConversationResponse = createBaseConversationResponse();
+  const resolvedConversationResponse = isResultExplanation && !reusableResult
+    ? {
+        message: "I can’t safely reuse that earlier assessment because the selected project or BOQ context has changed, or no matching result is available.",
+        followUp: "Please rerun the relevant QS assessment against the currently selected project and BOQ context.",
+        evidenceClass: "missing-information",
+        intentId: "follow-up",
+      }
+    : baseConversationResponse;
   const conversationResponse = shouldAskAboutConflict
     ? {
-        ...baseConversationResponse,
+        ...resolvedConversationResponse,
         message: taskBlockedByConflict
           ? "I assessed the request, but the QS operation remains blocked until the conflicting project information is clarified. Neither disputed value was used as an established fact."
           : result
-            ? `${baseConversationResponse.message} An unresolved project conflict remains; this task used only undisputed information.`
+            ? `${resolvedConversationResponse.message} An unresolved project conflict remains; this task used only undisputed information.`
             : "The project information contains unresolved conflicting values. Neither value has been selected.",
         followUp: conflictFollowUp || baseConversationResponse.followUp,
         evidenceClass: "conflicting-user-provided-information",
       }
-    : baseConversationResponse;
+    : resolvedConversationResponse;
 
   return {
     ...(result || {}),
@@ -339,6 +561,7 @@ export function submitConversationRequest({
       selectedTaskId,
       intent,
       conversationResponse,
+      workflowKey: currentWorkflowKey,
     }),
   };
 }

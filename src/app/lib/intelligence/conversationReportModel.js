@@ -46,6 +46,24 @@ const REPORT_TYPES = [
     filenameBase: "Thapello_Risk_Review",
   },
   {
+    id: "rate-analysis-report",
+    pattern: /\b(?:rate analysis|rate build[- ]?up) report\b/i,
+    title: "Rate analysis report",
+    filenameBase: "Thapello_Rate_Analysis",
+  },
+  {
+    id: "boq-review-report",
+    pattern: /\b(?:boq|bill of quantities) (?:quality )?review report\b/i,
+    title: "BOQ quality review report",
+    filenameBase: "Thapello_BOQ_Review",
+  },
+  {
+    id: "boq-pricing-report",
+    pattern: /\b(?:boq|bill of quantities) pricing report\b/i,
+    title: "BOQ pricing report",
+    filenameBase: "Thapello_BOQ_Pricing",
+  },
+  {
     id: "boq-summary",
     pattern: /\b(?:boq|bill of quantities|schedule of quantities)\b/i,
     title: "BOQ summary",
@@ -58,8 +76,13 @@ const QS_TASK_REPORT_TYPE = Object.freeze({
   title: "QS task report",
   filenameBase: "Thapello_QS_Task_Report",
 });
+const SPECIALIST_REPORT_TYPES = Object.freeze({
+  "rate-analysis": REPORT_TYPES.find(({ id }) => id === "rate-analysis-report"),
+  "boq-review": REPORT_TYPES.find(({ id }) => id === "boq-review-report"),
+  "boq-pricing": REPORT_TYPES.find(({ id }) => id === "boq-pricing-report"),
+});
 const REPORT_TYPE_BY_ID = new Map(
-  [...REPORT_TYPES, QS_TASK_REPORT_TYPE].map((reportType) => [
+  [...REPORT_TYPES, QS_TASK_REPORT_TYPE, ...Object.values(SPECIALIST_REPORT_TYPES)].map((reportType) => [
     reportType.id,
     reportType,
   ])
@@ -139,7 +162,7 @@ function resolveReportType(text, taskResult, existingItems, exportFormats) {
   const explicit = REPORT_TYPES.find(({ pattern }) => pattern.test(text));
   if (explicit) return explicit;
   if (taskResult && exportFormats.length > 0) {
-    return QS_TASK_REPORT_TYPE;
+    return SPECIALIST_REPORT_TYPES[taskResult.understood?.taskId] || QS_TASK_REPORT_TYPE;
   }
   if (existingItems.length > 0 && exportFormats.length > 0) {
     return REPORT_TYPES.find(({ id }) => id === "boq-summary");
@@ -439,6 +462,66 @@ function boqSections(existingItems, currency) {
   return sections;
 }
 
+function specialistReportSections(type, taskResult, existingItems, existingSections, currency, projectContext, workflowContextId) {
+  const sections = [];
+  if (Object.keys(projectContext || {}).some((key) => hasValue(projectContext[key]))) {
+    sections.push(section("Selected project and BOQ context", [
+      ...projectInformationItems(projectContext, {}).map((entry) => entry),
+      ...(workflowContextId ? [item("Selected BOQ version", workflowContextId, { evidenceClass: "user-supplied" })] : []),
+    ]));
+  }
+  if (type === "rate-analysis-report") {
+    const rate = taskResult?.results?.rateAnalysis;
+    const buildUp = rate?.rateBuildUp;
+    if (buildUp) {
+      const calculation = buildUp.calculation || {};
+      sections.push(section("Supplied rate build-up and calculation", [
+        item("Description", rate.context?.description || buildUp.context?.description || taskResult.requested?.text || "Not recorded", { evidenceClass: "user-supplied" }),
+        item("Calculation status", buildUp.status || "not calculated", { evidenceClass: buildUp.evidenceClass || "unresolved", verificationStatus: buildUp.verificationStatus }),
+        item("Output quantity and unit", `${displayValue(calculation.outputQuantity)} ${displayValue(calculation.outputUnit)}`, { evidenceClass: "calculated" }),
+        ...((calculation.components || []).map((component, index) => item(
+          component.description || component.category || `Component ${index + 1}`,
+          { quantity: component.quantity, unit: component.unit, rate: component.rate, extendedAmount: component.extendedAmount, currency: component.currency },
+          { evidenceClass: "user-supplied", sourceReference: component.sourceReference, verificationStatus: "not-independently-verified" }
+        ))),
+        item("Known cost subtotal", calculation.knownCostSubtotal, { evidenceClass: "calculated" }),
+        item("Calculated rate", calculation.rate ?? calculation.provisionalRate ?? "No supported rate calculated", { evidenceClass: calculation.rate !== null ? "calculated" : "provisional" }),
+        item("Currency and pricing context", { currency: calculation.currency, pricingDate: buildUp.context?.pricingDate, location: buildUp.context?.location, specification: buildUp.context?.specification }, { evidenceClass: "user-supplied" }),
+      ]));
+      const missing = buildUp.missingInformation || taskResult.missingInformation || [];
+      if (missing.length) sections.push(section("Missing information and qualification", missing.map((entry, index) => item(entry.field || `Gap ${index + 1}`, entry.reason || entry, { evidenceClass: "missing-information" }))));
+      sections.push(section("Evidence and limitations", [item("Input qualification", buildUp.verificationStatus || "User-supplied inputs have not been independently verified.", { evidenceClass: "qualification" }), ...(buildUp.limitations || []).map((entry, index) => item(`Limitation ${index + 1}`, entry, { evidenceClass: "limitation" }))]));
+    }
+  } else if (type === "boq-review-report") {
+    const review = taskResult?.results?.boqReview;
+    if (review) sections.push(...boqSections(existingItems, currency));
+    if (review && existingSections.length) sections.push(section("Selected BOQ sections", existingSections.map((entry, index) => item(entry.label || entry.name || `Section ${index + 1}`, { id: entry.id, itemCount: review.sectionTotals?.find(({ id }) => id === entry.id)?.itemCount ?? 0 }, { evidenceClass: "user-supplied" }))));
+    if (review?.findings?.length) sections.push(section("BOQ review findings", review.findings.map((finding, index) => item(`${finding.type || "Finding"} ${index + 1}`, finding.message || finding, { evidenceClass: finding.type === "possible-duplicate-item" ? "possible-duplicate" : "task-assessment", verificationStatus: "requires-QS-review" }))));
+    sections.push(section("Review coverage and limitation", [item("Coverage", "Contract validation, exact description/unit/section possible-duplicate screening, and pricing status checks. This review does not determine scope omissions; that requires comparison with project scope documents.", { evidenceClass: "limitation" })]));
+  } else if (type === "boq-pricing-report") {
+    const pricing = taskResult?.results?.boqPricing;
+    if (pricing) {
+      sections.push(...boqSections(existingItems, currency));
+      if (existingSections.length) sections.push(section("Selected BOQ sections", existingSections.map((entry, index) => {
+        const totals = pricing.sectionTotals?.find(({ id }) => id === entry.id);
+        return item(entry.label || entry.name || `Section ${index + 1}`, {
+          itemCount: totals?.itemCount ?? 0,
+          classification: totals?.classification || "not classified",
+          confirmedGrandTotal: totals?.confirmedGrandTotal,
+          provisionalSubtotal: totals?.provisionalSubtotal,
+        }, { evidenceClass: "calculated" });
+      })));
+      sections.push(section("Authoritative pricing assessment", [
+        item("Pricing classification", pricing.pricing?.classification || pricing.status || "not calculated", { evidenceClass: "calculated" }),
+        item("Confirmed total", pricing.pricing?.confirmedGrandTotal, { evidenceClass: "calculated" }),
+        item("Provisional subtotal", pricing.pricing?.provisionalSubtotal, { evidenceClass: "provisional" }),
+        ...(pricing.findings || []).map((finding, index) => item(`Pricing finding ${index + 1}`, finding.message || finding, { evidenceClass: finding.type || "task-assessment" })),
+      ]));
+    }
+  }
+  return sections;
+}
+
 function reportReadiness(reportType, {
   projectItems,
   documents,
@@ -448,6 +531,7 @@ function reportReadiness(reportType, {
   informationItems,
   riskItems,
   scopeItems,
+  workflowContextId,
 }) {
   if (reportType.id === "project-brief") {
     return projectItems.length > 0 ||
@@ -474,6 +558,9 @@ function reportReadiness(reportType, {
       taskResult?.understood?.taskId === "scope-assessment";
   }
   if (reportType.id === "boq-summary") return existingItems.length > 0;
+  if (reportType.id === "rate-analysis-report") return taskResult?.understood?.taskId === "rate-analysis" && Boolean(taskResult.results?.rateAnalysis?.rateBuildUp);
+  if (reportType.id === "boq-review-report") return taskResult?.understood?.taskId === "boq-review" && existingItems.length > 0 && Array.isArray(taskResult.results?.boqReview?.findings);
+  if (reportType.id === "boq-pricing-report") return taskResult?.understood?.taskId === "boq-pricing" && existingItems.length > 0 && Array.isArray(taskResult.results?.boqPricing?.pricing?.items);
   return Boolean(taskResult);
 }
 
@@ -511,6 +598,12 @@ function hasRequiredReportContent(type, sections) {
       );
     case "qs-task-report":
       return sections.some(({ items }) => items.length > 0);
+    case "rate-analysis-report":
+      return sectionHasItems(sections, "Supplied rate build-up and calculation") && sectionHasItems(sections, "Evidence and limitations");
+    case "boq-review-report":
+      return sectionHasItems(sections, "BOQ review findings") || sectionHasItems(sections, "Current BOQ and pricing status");
+    case "boq-pricing-report":
+      return sectionHasItems(sections, "Authoritative pricing assessment") && sectionHasItems(sections, "Current BOQ and pricing status");
     default:
       return false;
   }
@@ -567,10 +660,12 @@ export function buildConversationReport({
   text,
   projectContext = {},
   existingItems = [],
+  existingSections = [],
   documentContext = {},
   conversationContext = {},
   result = null,
   exportFormats = [],
+  workflowContextId = null,
 } = {}) {
   if (typeof text !== "string") {
     throw new TypeError("text must be a string.");
@@ -580,6 +675,9 @@ export function buildConversationReport({
   }
   if (!Array.isArray(existingItems)) {
     throw new TypeError("existingItems must be an array.");
+  }
+  if (!Array.isArray(existingSections)) {
+    throw new TypeError("existingSections must be an array.");
   }
   if (!Array.isArray(exportFormats)) {
     throw new TypeError("exportFormats must be an array.");
@@ -715,6 +813,8 @@ export function buildConversationReport({
     }
   } else if (selectedType.id === "boq-summary") {
     sections.push(...boqSections(existingItems, projectContext.currency || ""));
+  } else if (["rate-analysis-report", "boq-review-report", "boq-pricing-report"].includes(selectedType.id)) {
+    sections.push(...specialistReportSections(selectedType.id, taskResult, existingItems, existingSections, projectContext.currency || "", projectContext, workflowContextId));
   } else if (taskResult) {
     sections.push(...taskReportSections(taskResult, conversationContext, documents));
   }
@@ -733,6 +833,7 @@ export function buildConversationReport({
         informationItems,
         riskItems,
         scopeItems,
+        workflowContextId,
       })
     : false;
   const available = readinessMet &&
@@ -749,6 +850,10 @@ export function buildConversationReport({
             ? "Run a risk review first so the report is based on an actual assessment."
             : selectedType.id === "boq-summary"
               ? "Add or generate BOQ items before requesting a BOQ summary."
+              : selectedType.id === "rate-analysis-report"
+                ? "Complete a supported rate build-up with supplied components before requesting this report."
+                : ["boq-review-report", "boq-pricing-report"].includes(selectedType.id)
+                  ? "Run the requested review or pricing assessment against the selected BOQ, which must contain at least one row."
               : hasProjectContext
                 ? "Provide a supported report type and the task or project information it should cover."
                 : "Provide project details, extracted documents, a QS assessment, or BOQ items before requesting an export.";

@@ -6,7 +6,6 @@ import useAuth from "./lib/useAuth";
 import { db } from "./lib/firebase";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import * as XLSX from "xlsx";
 
 import {
   collection,
@@ -33,6 +32,8 @@ import ThemeToggle from "./components/ThemeToggle";
 import { analyzeProjectProfile } from "./lib/intelligence/rulesEngine";
 import { calculateBoqTotals } from "./lib/boq/calculateBoqTotals";
 import { buildBoqExportData } from "./lib/boq/buildBoqExportData";
+import { buildProfessionalBoqWorkbook } from "./lib/boq/buildProfessionalBoqWorkbook";
+import { generateProjectBriefPdf } from "./lib/boq/projectBrief";
 import {
   getBoqStructureById,
   listBoqStructures,
@@ -44,6 +45,8 @@ import { processQsTask } from "./lib/intelligence/qsTaskEngine";
 import { addSouthAfricanCatalogueItem } from "./lib/boq/southAfricanBuildingCatalogue";
 import {
   createBoqItem,
+  BOQ_LINE_ITEM_LIMIT_MESSAGE,
+  MAX_BOQ_LINE_ITEMS,
   reorderBoqItems,
   updateBoqItem,
   validateBoqItems,
@@ -79,6 +82,11 @@ import {
 } from "./lib/intelligence/conversationDocumentContext";
 import { getUnresolvedProjectFactConflicts } from "./lib/intelligence/conversationContinuity";
 import {
+  applyGuidedProjectStageToModel,
+  validateGuidedProjectContext,
+} from "./lib/intelligence/guidedProjectStages";
+import { buildGuidedScopeDescription } from "./lib/intelligence/guidedBoqPreparation";
+import {
   generateConversationReportExcel,
   generateConversationReportPdf,
 } from "./lib/intelligence/conversationReportExports";
@@ -100,6 +108,15 @@ export default function Page() {
   const [currency, setCurrency] = useState("R");
 
   const [boq, setBoq] = useState([]);
+  const boqItemsRef = useRef(boq);
+  const commitBoqItems = (nextItems) => {
+    const resolvedItems = typeof nextItems === "function"
+      ? nextItems(boqItemsRef.current)
+      : nextItems;
+    boqItemsRef.current = resolvedItems;
+    setBoq(resolvedItems);
+    return resolvedItems;
+  };
   const [boqLifecycle, setBoqLifecycleState] = useState(null);
   const boqLifecycleRef = useRef(null);
   const [selectedVersionId, setSelectedVersionId] = useState("current");
@@ -489,9 +506,20 @@ export default function Page() {
             const workflow = getEditableWorkflow();
             if (!workflow) return;
             const generatedItems = ensureBoqItemIds(data.items);
-            setBoq((current) =>
-              mergeGeneratedBoqItems(current, generatedItems)
-            );
+            try {
+              const mergedItems = mergeGeneratedBoqItems(
+                boqItemsRef.current,
+                generatedItems
+              );
+              commitBoqItems(mergedItems);
+            } catch (limitError) {
+              setGenerationFeedback(
+                limitError instanceof Error
+                  ? limitError.message
+                  : `The generated BOQ exceeds the ${MAX_BOQ_LINE_ITEMS}-item limit. No items were added.`
+              );
+              return;
+            }
           }
           setGenerationFeedback(data.message || "BOQ generation completed.");
         }
@@ -512,7 +540,7 @@ export default function Page() {
 
   const updateItem = (index, field, value) => {
     if (!getEditableWorkflow()) return;
-    const items = ensureBoqItemIds(boq);
+    const items = ensureBoqItemIds(boqItemsRef.current);
     const updated = items.map((item, itemIndex) =>
       itemIndex === index
         ? updateBoqItem(
@@ -522,13 +550,17 @@ export default function Page() {
         : item
     );
 
-    setBoq(calculateBoqTotals(updated).items);
+    commitBoqItems(calculateBoqTotals(updated).items);
   };
 
   const addItem = () => {
     if (!getEditableWorkflow()) return;
-    setBoq(calculateBoqTotals([
-      ...boq,
+    if (boqItemsRef.current.length >= MAX_BOQ_LINE_ITEMS) {
+      setBoqWorkflowFeedback(BOQ_LINE_ITEM_LIMIT_MESSAGE);
+      return false;
+    }
+    commitBoqItems(calculateBoqTotals([
+      ...boqItemsRef.current,
       createBoqItem({
         id: createBoqIdentifier("line"),
         name: "",
@@ -537,12 +569,17 @@ export default function Page() {
         pricingBasis: "unresolved",
       }),
     ]).items);
+    return true;
   };
 
   const addCatalogueItem = (itemId) => {
     if (!getEditableWorkflow()) return false;
-    const result = addSouthAfricanCatalogueItem(boq, itemId);
-    setBoq(calculateBoqTotals(ensureBoqItemIds(result.items)).items);
+    const result = addSouthAfricanCatalogueItem(boqItemsRef.current, itemId);
+    if (result.reason === "line-item-limit") {
+      setBoqWorkflowFeedback(result.message || BOQ_LINE_ITEM_LIMIT_MESSAGE);
+      return "limit";
+    }
+    if (result.added) commitBoqItems(calculateBoqTotals(ensureBoqItemIds(result.items)).items);
     return result.added;
   };
 
@@ -576,6 +613,90 @@ export default function Page() {
     }
   };
 
+  const startGuidedBoqHandoff = ({
+    sessionContext,
+    constructionSelections,
+    rateChoice,
+  }) => {
+    if (saveInProgressRef.current) {
+      return { ok: false, message: "The project is being saved. Please try the BOQ handoff again shortly." };
+    }
+    if (!canEditBoq) {
+      return { ok: false, message: "Select or create the current draft before preparing BOQ suggestions." };
+    }
+    const currentVersionId = selectedVersionIdRef.current === "current"
+      ? boqLifecycleRef.current?.currentVersion?.id || "current"
+      : selectedVersionIdRef.current;
+    const contextCheck = validateGuidedProjectContext({
+      sessionContext,
+      projectIdentity: activeProjectId,
+      projectSessionId: getCurrentProjectSessionIdentity(),
+      boqVersionId: currentVersionId,
+      historicalVersionSelected: selectedVersionIdRef.current !== "current",
+      workflowStatus: boqLifecycleRef.current?.currentVersion?.status || null,
+    });
+    if (!contextCheck.ok) return contextCheck;
+    const conflict = getBoqTaskConflict(
+      unresolvedProjectConflictsRef.current,
+      "guided BOQ generation"
+    );
+    if (conflict) return { ok: false, message: conflict.message };
+    const categories = constructionSelections?.categories || [];
+    if (!categories.some(({ status }) => status === "included")) {
+      return { ok: false, message: "Select at least one construction category before preparing a BOQ. You can revise the category review card." };
+    }
+
+    const guidedScope = buildGuidedScopeDescription(constructionSelections);
+    const existingScope = scopeDescription.trim();
+    const combinedScope = [
+      existingScope ? `Previously recorded scope (retained):\n${existingScope}` : "",
+      "Guided categories confirmed by the user:",
+      guidedScope,
+    ].filter(Boolean).join("\n\n");
+    const currentScopeProvenance = scopeHandoffProvenance;
+    setScopeDescription(combinedScope);
+    setScopeHandoffProvenance({
+      value: combinedScope,
+      source: "guided-preparation-and-existing-project-scope",
+      sourceReference: sessionContext.projectSessionId,
+      message: currentScopeProvenance?.message || null,
+      userConfirmationStatus: "confirmed-by-user",
+      verificationStatus: "not-independently-verified",
+      existingScopeRetained: existingScope,
+    });
+    const scopeResult = analyzeScope({
+      scopeDescription: combinedScope,
+      projectContext: {
+        projectName,
+        area,
+        location,
+        projectType,
+        buildingCategory,
+        constructionMethod,
+        qualityLevel,
+      },
+      existingItems: boqItemsRef.current,
+    });
+    if (!scopeResult) {
+      return { ok: false, message: "The scope assessment could not be prepared. Resolve the project scope issue and try again." };
+    }
+    setBoqWorkflowFeedback(
+      scopeResult.suggestions.length > 0
+        ? `${scopeResult.suggestions.length} provisional catalogue suggestion${scopeResult.suggestions.length === 1 ? " is" : "s are"} ready for review. No BOQ rows, quantities, or rates were added. Select only the work you confirm in the workspace.`
+        : "No catalogue items matched the selected scope rules. The existing BOQ is unchanged; you can describe more specific work or add items manually in the workspace."
+    );
+    if (rateChoice === "supported-rates") {
+      setRequestFeedback("No supported verified benchmark rates are available for this guided catalogue selection. Items remain unpriced until you provide and review pricing inputs.");
+    }
+    openBoqWorkspace();
+    return {
+      ok: true,
+      message: scopeResult.suggestions.length > 0
+        ? `The existing scope assessment prepared ${scopeResult.suggestions.length} provisional catalogue suggestions. Review and select them in the BOQ workspace; no rows were added automatically.`
+        : "The existing scope assessment found no catalogue matches. The BOQ workspace is open and existing project data was left unchanged.",
+    };
+  };
+
   const changeScopeDescription = (value) => {
     setScopeDescription(value);
     setScopeSuggestions(null);
@@ -596,30 +717,34 @@ export default function Page() {
     if (!getEditableWorkflow()) {
       return { added: 0, skipped: suggestions.length };
     }
-    let items = boq;
+    let items = boqItemsRef.current;
     let added = 0;
     let skipped = 0;
-    suggestions.forEach((suggestion) => {
-      const result = addSouthAfricanCatalogueItem(
-        items,
-        suggestion.item.id,
-        {
-          description: suggestion.description,
-          quantity: suggestion.quantity,
-          quantitySource: suggestion.quantitySource,
-          scopeSuggestion: suggestion,
-        }
-      );
+    for (const suggestion of suggestions) {
+      const result = addSouthAfricanCatalogueItem(items, suggestion.item.id, {
+        description: suggestion.description,
+        quantity: suggestion.quantity,
+        quantitySource: suggestion.quantitySource,
+        scopeSuggestion: suggestion,
+      });
+      if (result.reason === "line-item-limit") {
+        setBoqWorkflowFeedback(BOQ_LINE_ITEM_LIMIT_MESSAGE);
+        return { added: 0, skipped: suggestions.length, limitReached: true };
+      }
       items = result.items;
       if (result.added) added += 1;
       else skipped += 1;
-    });
-    setBoq(calculateBoqTotals(ensureBoqItemIds(items)).items);
+    }
+    commitBoqItems(calculateBoqTotals(ensureBoqItemIds(items)).items);
     return { added, skipped };
   };
 
   const addPricingRequest = () => {
     if (!getEditableWorkflow()) return;
+    if (boqItemsRef.current.length >= MAX_BOQ_LINE_ITEMS) {
+      setRequestFeedback(BOQ_LINE_ITEM_LIMIT_MESSAGE);
+      return;
+    }
     const request = buildPricingRequest({
       description: requestDescription,
       quantity: requestQuantity,
@@ -631,7 +756,7 @@ export default function Page() {
       id: createBoqIdentifier("line"),
     };
 
-    setBoq(calculateBoqTotals([...boq, item]).items);
+    commitBoqItems(calculateBoqTotals([...boqItemsRef.current, item]).items);
     setRequestFeedback(
       `Added "${request.description}" to the BOQ. Pricing is still required.`
     );
@@ -642,16 +767,16 @@ export default function Page() {
 
   const deleteItem = (index) => {
     if (!getEditableWorkflow()) return;
-    const updated = ensureBoqItemIds(boq).filter((_, i) => i !== index);
-    setBoq(updated);
+    const updated = ensureBoqItemIds(boqItemsRef.current).filter((_, i) => i !== index);
+    commitBoqItems(updated);
   };
 
   const moveItem = (index, offset) => {
     if (!getEditableWorkflow()) return;
-    const items = ensureBoqItemIds(boq);
+    const items = ensureBoqItemIds(boqItemsRef.current);
     const targetIndex = index + offset;
     if (targetIndex < 0 || targetIndex >= items.length) return;
-    setBoq(calculateBoqTotals(
+    commitBoqItems(calculateBoqTotals(
       reorderBoqItems(items, index, targetIndex)
     ).items);
   };
@@ -676,7 +801,7 @@ export default function Page() {
     setBuildingCategory("");
     setConstructionMethod("");
     setQualityLevel("");
-    setBoq([]);
+    commitBoqItems([]);
     setSelectedBoqStructureId("");
     setGenerationFeedback("");
     setIsGenerating(false);
@@ -710,7 +835,37 @@ export default function Page() {
       projectInformationConflicts: displayedProjectConflicts,
     });
 
+  const projectBriefAvailable = Boolean(
+    selectedVersionId === "current" &&
+    currentIssuedVersion &&
+    boqLifecycle?.currentVersion.status === "issued" &&
+    currentIssuedVersion.projectId === activeProjectId
+  );
+
+  const getProjectBriefExportContext = () => {
+    if (!projectBriefAvailable || !currentIssuedVersion) return null;
+    return {
+      type: "project-brief-snapshot",
+      documentTitle: "Project Brief",
+      projectId: currentIssuedVersion.projectId,
+      version: {
+        id: currentIssuedVersion.id,
+        number: currentIssuedVersion.number,
+        status: currentIssuedVersion.status,
+        issuedAt: currentIssuedVersion.issuedAt,
+        projectId: currentIssuedVersion.projectId,
+      },
+      projectSnapshot: currentIssuedVersion.projectSnapshot,
+      sections: currentIssuedVersion.sections,
+      items: currentIssuedVersion.items,
+      projectInformationConflicts: currentIssuedVersion.projectInformationConflicts || [],
+    };
+  };
+
   const exportPDF = (exportRequest = null) => {
+    if (exportRequest?.type === "project-brief-snapshot") {
+      return generateProjectBriefPdf(exportRequest);
+    }
     if (exportRequest?.report) {
       return generateConversationReportPdf(exportRequest.report);
     }
@@ -813,66 +968,7 @@ export default function Page() {
       throw new Error("No BOQ data is available for this project.");
     }
 
-    const exportData = buildBoqExportData(
-      items,
-      exportCurrency,
-      snapshot.sections || []
-    );
-    const worksheetData = [
-      ["Project Name", project.projectName || "Unnamed project"],
-      ["Area", project.area || "Not supplied"],
-      ["Location", project.location || "Not supplied"],
-      ["Currency", exportCurrency],
-      [
-        "BOQ Version",
-        snapshot.version?.status === "issued"
-          ? `Issued version ${snapshot.version.number}`
-          : `Draft version ${snapshot.version?.number || ""} — not issued`,
-      ],
-      ...(snapshot.projectInformationConflicts.length > 0
-        ? [
-            [],
-            ["Unresolved project information conflicts"],
-            ["Field", "Disputed values and source references"],
-            ...snapshot.projectInformationConflicts.map((conflict) => [
-              conflict.field,
-              (conflict.values || [])
-                .map(({ value, sourceReference }) =>
-                  `${value}${sourceReference ? ` (${sourceReference})` : ""}`
-                )
-                .join(" / "),
-            ]),
-          ]
-        : []),
-      [],
-      ["No.", "Section", "Item", "Qty", "Unit", "Notes / assumptions", "Status", "Rate", "Total"],
-      ...exportData.spreadsheetRows,
-      [],
-      [
-        exportData.summaryLabel,
-        exportData.summaryAmount ?? exportData.summaryValue,
-      ],
-      ...(exportData.outstandingItems.length > 0
-        ? [
-            [],
-            ["Outstanding items"],
-            ["Row", "Item", "Status"],
-            ...exportData.outstandingItems.map((item) => [
-              item.index + 1,
-              item.name,
-              item.classification,
-            ]),
-          ]
-        : []),
-    ];
-
-    const worksheet = XLSX.utils.aoa_to_sheet(worksheetData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "BOQ");
-    const workbookData = XLSX.write(workbook, {
-      bookType: "xlsx",
-      type: "array",
-    });
+    const workbookData = buildProfessionalBoqWorkbook(snapshot);
     return {
       filename: "Thapello_AI_BOQ_Report.xlsx",
       contentType:
@@ -979,6 +1075,79 @@ export default function Page() {
     }
   };
 
+  const applyGuidedProjectStage = ({ sessionContext, stageId, questions }) => {
+    if (saveInProgressRef.current) {
+      return { ok: false, message: "The project is being saved. Please try confirming this step again in a moment." };
+    }
+    const currentVersionId = selectedVersionIdRef.current === "current"
+      ? boqLifecycleRef.current?.currentVersion?.id || "current"
+      : selectedVersionIdRef.current;
+    const contextCheck = validateGuidedProjectContext({
+      sessionContext,
+      projectIdentity: activeProjectId,
+      projectSessionId: getCurrentProjectSessionIdentity(),
+      boqVersionId: currentVersionId,
+      historicalVersionSelected: selectedVersionIdRef.current !== "current",
+      workflowStatus: boqLifecycleRef.current?.currentVersion?.status || null,
+    });
+    if (!contextCheck.ok) return contextCheck;
+
+    const confirmedFields = questions
+      .filter((question) => ["confirmed-by-user", "unknown"].includes(question.status))
+      .map(({ id }) => id);
+    const unresolvedConflict = unresolvedProjectConflictsRef.current.find(
+      ({ field }) => confirmedFields.includes(field)
+    );
+    if (unresolvedConflict) {
+      return {
+        ok: false,
+        message: `There is conflicting information about ${unresolvedConflict.field}. Resolve it in the conversation before applying this step.`,
+      };
+    }
+
+    const currentProjectValues = {
+      projectName,
+      location,
+      area,
+      currency,
+      projectType,
+      buildingCategory,
+      constructionMethod,
+      qualityLevel,
+      selectedBoqStructureId,
+      scopeDescription,
+    };
+    const result = applyGuidedProjectStageToModel({
+      project: currentProjectValues,
+      expectedProjectValues: sessionContext.projectValues,
+      stageId,
+      questions,
+      hasProjectIdentity: Boolean(activeProjectId),
+    });
+    if (!result.ok) return result;
+
+    for (const field of result.updatedFields) {
+      if (field === "projectName") setProjectName(result.project.projectName);
+      if (field === "location") setLocation(result.project.location);
+      if (field === "area") setArea(result.project.area);
+      if (field === "currency") setCurrency(result.project.currency);
+      if (field === "projectType") setProjectType(result.project.projectType);
+      if (field === "buildingCategory") setBuildingCategory(result.project.buildingCategory);
+      if (field === "constructionMethod") setConstructionMethod(result.project.constructionMethod);
+      if (field === "qualityLevel") setQualityLevel(result.project.qualityLevel);
+    }
+    setProjectFeedback(
+      activeProjectId
+        ? "Guided project information updated in this workspace. Use Save changes to persist it."
+        : "Guided project information added to this draft. Save the project when you are ready."
+    );
+    return {
+      ok: true,
+      projectValues: result.project,
+      confirmedValues: result.updates,
+    };
+  };
+
   const runWorkflowTransition = async (
     buildTransition,
     successMessage
@@ -1003,7 +1172,7 @@ export default function Page() {
       });
       await persistProjectRecord(projectRecord);
       if (nextItems !== boq) {
-        setBoq(calculateBoqTotals(nextItems).items);
+        commitBoqItems(calculateBoqTotals(nextItems).items);
       }
       commitBoqLifecycle(nextWorkflow);
       selectBoqVersion("current");
@@ -1158,7 +1327,7 @@ export default function Page() {
     setConstructionMethod(restored.constructionMethod ?? "");
     setQualityLevel(restored.qualityLevel ?? "");
     setSelectedBoqStructureId(restored.selectedBoqStructureId);
-    setBoq(restored.boq);
+    commitBoqItems(restored.boq);
     setProjectFeedback("");
     setBoqWorkflowFeedback("");
     setIsGenerating(false);
@@ -1216,24 +1385,19 @@ export default function Page() {
 
         <ConversationalQsWorkspace
           key={projectSessionIdentity}
-          projectContext={{
-            projectName,
-            area,
-            location,
-            currency,
-            projectType,
-            buildingCategory,
-            constructionMethod,
-            qualityLevel,
-            selectedBoqStructureId,
-            scopeDescription,
-          }}
+          projectId={activeProjectId}
+          projectContext={displayedProjectContext}
           existingItems={displayedBoq}
+          existingSections={displayedSections}
+          workflowContextId={selectedVersionId === "current"
+            ? boqLifecycle?.currentVersion?.id || "current"
+            : selectedVersionId}
           documentContext={documentContext}
           onRequestExport={requestConversationExport}
           onConversationContextChange={updateConversationContext}
           onOpenBoqWorkspace={openBoqWorkspace}
           onHandoffConfirmedScope={handleBoqScopeHandoff}
+          onGuidedProjectStageConfirmed={applyGuidedProjectStage}
           projectKey={projectSessionIdentity}
         />
 
@@ -1389,10 +1553,14 @@ export default function Page() {
               suggestionsResult={scopeSuggestions}
               onAnalyzeScope={analyzeScope}
               isAnalyzing={isAnalyzingScope}
+              maxItemsReached={boq.length >= MAX_BOQ_LINE_ITEMS}
             />
           </fieldset>
 
-          <SouthAfricanCatalogueBrowser onAddItem={addCatalogueItem} />
+          <SouthAfricanCatalogueBrowser
+            onAddItem={addCatalogueItem}
+            maxItemsReached={boq.length >= MAX_BOQ_LINE_ITEMS}
+          />
 
           <PricingRequestForm
             description={requestDescription}
@@ -1402,6 +1570,7 @@ export default function Page() {
             setQuantity={setRequestQuantity}
             setUnit={setRequestUnit}
             addPricingRequest={addPricingRequest}
+            maxItemsReached={boq.length >= MAX_BOQ_LINE_ITEMS}
           />
 
           {requestFeedback && (
@@ -1437,6 +1606,7 @@ export default function Page() {
               location: displayedProjectContext.location,
             }}
             benchmarks={[]}
+            maxItemsReached={boq.length >= MAX_BOQ_LINE_ITEMS}
           />
         </fieldset>
 
@@ -1510,6 +1680,8 @@ export default function Page() {
           exportPDF={exportPDF}
           exportExcel={exportExcel}
           getExportRequestContext={getBoqExportContext}
+          canExportProjectBrief={projectBriefAvailable}
+          getProjectBriefExportContext={getProjectBriefExportContext}
         />
       </details>
 
