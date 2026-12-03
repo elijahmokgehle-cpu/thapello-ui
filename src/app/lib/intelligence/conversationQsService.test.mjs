@@ -162,9 +162,10 @@ test("conversation rate analysis calculates supplied components through the auth
 test("rate analysis without components asks for inputs and does not calculate a rate", () => {
   const result = submitConversationRequest({ text: "Analyse the rate for laying concrete blocks." });
   assert.equal(result.understood.taskId, "rate-analysis");
-  assert.equal(result.results.rateAnalysis.rateBuildUp, null);
-  assert.equal(result.results.rateAnalysis.rateBuildUp, null);
-  assert.match(result.conversationResponse.message, /missing|input|reference/i);
+  assert.equal(result.results.rateAnalysis.rateBuildUp.status, "incomplete");
+  assert.equal(result.results.rateAnalysis.rateBuildUp.calculation.rate, null);
+  assert.match(result.conversationResponse.message, /No component inputs have been supplied yet/i);
+  assert.match(result.conversationResponse.followUp, /consumption and price/i);
 });
 
 test("rate analysis conservatively derives only supplied components from the matching displayed BOQ row", () => {
@@ -176,6 +177,11 @@ test("rate analysis conservatively derives only supplied components from the mat
   };
   const result = submitConversationRequest({
     text: "Analyse the rate for Concrete blockwork.", projectContext: { currency: "ZAR" }, existingItems: [row],
+  });
+  assert.deepEqual(result.rateAnalysisTarget, {
+    itemId: "blockwork-1",
+    position: 1,
+    snapshot: { id: "blockwork-1", name: "Concrete blockwork", qty: 20, unit: "m2", manualRate: undefined, pricingBasis: "components" },
   });
   const buildUp = result.results.rateAnalysis.rateBuildUp;
   assert.equal(buildUp.calculation.knownCostSubtotal, 210);

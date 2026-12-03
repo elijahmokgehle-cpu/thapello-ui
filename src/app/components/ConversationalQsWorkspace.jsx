@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { submitConversationRequest } from "../lib/intelligence/conversationQsService";
+import { createAnalysedRateProposal, createConversationalBoqAction } from "../lib/boq/conversationalBoqAction";
 import {
   adoptConfirmedProjectFacts,
   confirmProjectFact,
@@ -51,6 +52,31 @@ function canonicalContext(value) {
     );
   }
   return value;
+}
+
+function modelContextForResult(result) {
+  return {
+    intent: {
+      intentId: result.intent?.intentId,
+      resolution: result.intent?.resolution,
+    },
+    conversationResponse: {
+      message: result.conversationResponse?.message,
+      followUp: result.conversationResponse?.followUp,
+      evidenceClass: result.conversationResponse?.evidenceClass,
+    },
+    knowledgeRetrieval: result.internalKnowledge || result.knowledgeRetrieval,
+    externalResearch: result.externalResearch,
+    taskResult: result.taskResult ? {
+      status: result.taskResult.status,
+      understood: result.taskResult.understood,
+      results: {
+        rateAnalysis: result.taskResult.results?.rateAnalysis,
+        boqPricing: result.taskResult.results?.boqPricing,
+        boqReview: result.taskResult.results?.boqReview,
+      },
+    } : null,
+  };
 }
 
 function guidedContextKey({ projectId, projectKey, workflowContextId, projectContext }) {
@@ -330,12 +356,14 @@ function ConversationResponse({
   onConfirmProjectFact,
   onHandoffConfirmedScope,
   onGuidedPreparationAction,
+  onApplyBoqProposal,
 }) {
   const response = turn.conversationResponse;
   if (!response) return null;
 
   const facts = Object.entries(turn.projectFactLedger || {});
   const scopeHandoff = getConfirmedBoqScopeHandoff(turn);
+  const boqProposal = turn.boqProposal;
   return (
     <article className="conversation-turn__response conversation-assistant-message">
       <p className="conversation-assistant-message__text">{response.message}</p>
@@ -343,6 +371,56 @@ function ConversationResponse({
         <p className="conversation-assistant-message__follow-up">
           {response.followUp}
         </p>
+      )}
+      {Array.isArray(turn.result?.externalResearch?.sources) && (
+        <section className="conversation-research-sources" aria-label="External research sources">
+          <h3>Published web sources</h3>
+          <ul>
+            {turn.result.externalResearch.sources.map((source, index) => (
+              <li key={`${source.url}-${index}`}>
+                <a href={source.url} target="_blank" rel="noopener noreferrer">
+                  {source.title || source.publisher || "Open source"}
+                </a>
+                {source.publisher && <span> · {source.publisher}</span>}
+                {source.publishedDate && <span> · Published {source.publishedDate}</span>}
+                <p>{source.snippet}</p>
+                <small>Retrieved {source.retrievedAt}; search result, not independently verified.</small>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {Array.isArray(turn.result?.internalKnowledge?.entries) && (
+        <section className="conversation-internal-knowledge" aria-label="Internal QS knowledge">
+          <h3>Internal QS knowledge</h3>
+          <p>Kept separate from the external web search above. These local entries are editorial guidance, not independently verified professional references.</p>
+          <ul>
+            {turn.result.internalKnowledge.entries.map((entry) => (
+              <li key={entry.id}>
+                <strong>{entry.topic}</strong>
+                <p>{entry.definition}</p>
+                {entry.application && <p><strong>Application:</strong> {entry.application}</p>}
+                {entry.example && <p><strong>Example:</strong> {entry.example}</p>}
+                <small>
+                  Entry {entry.id}; source {entry.source?.id || entry.source?.name || "not recorded"}; {entry.verificationStatus || "verification status unavailable"}; {entry.professionalReviewStatus || "professional review status unavailable"}.
+                </small>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {!turn.result?.internalKnowledge && Array.isArray(turn.result?.knowledgeRetrieval?.entries) && (
+        <details className="conversation-context-details">
+          <summary>Internal QS knowledge and source status</summary>
+          <ul>
+            {turn.result.knowledgeRetrieval.entries.map((entry) => (
+              <li key={entry.id}>
+                <strong>{entry.topic}</strong> · {entry.verificationStatus || "verification status unavailable"} · {entry.professionalReviewStatus || "professional review status unavailable"}
+                <small>Entry {entry.id}; source {entry.source?.id || entry.source?.name || "not recorded"}{entry.source?.reference ? `; reference ${entry.source.reference}` : "; no named professional reference is recorded."}</small>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
       {scopeHandoff && onHandoffConfirmedScope && (
         <button
@@ -352,6 +430,22 @@ function ConversationResponse({
         >
           Use confirmed scope in the BOQ workspace
         </button>
+      )}
+      {boqProposal && onApplyBoqProposal && (
+        <section className="conversation-action-proposal" aria-label="BOQ change proposal">
+          <p>
+            {boqProposal.kind === "analysed-rate"
+              ? `Calculated rate for item ${boqProposal.position}: ${boqProposal.currency} ${boqProposal.rate} per ${boqProposal.unit}. This is a deterministic calculation from supplied inputs, which have not been independently verified.`
+              : boqProposal.kind === "add-catalogue-item"
+                ? `Add this existing catalogue item to the BOQ with quantity unresolved: ${boqProposal.description} (${boqProposal.unit}).`
+              : boqProposal.kind === "delete"
+                ? `Remove BOQ item ${boqProposal.position}: ${boqProposal.snapshot.name || "Unnamed item"}?`
+                : `Change item ${boqProposal.position} ${boqProposal.field === "name" ? "description" : boqProposal.field === "qty" ? "quantity" : "unit"} to “${boqProposal.changes?.qty ?? boqProposal.value}${boqProposal.changes?.unit ? ` ${boqProposal.changes.unit}` : ""}”?`}
+          </p>
+          <button type="button" className="button-secondary" onClick={() => onApplyBoqProposal(boqProposal)}>
+            Confirm and apply to current draft
+          </button>
+        </section>
       )}
       {facts.length > 0 && (
         <details className="conversation-context-details">
@@ -608,6 +702,7 @@ function DocumentExportResponse({ turn, onRequestFormat }) {
 }
 
 export default function ConversationalQsWorkspace({
+  authenticatedUser,
   projectId,
   projectContext,
   existingItems,
@@ -621,6 +716,7 @@ export default function ConversationalQsWorkspace({
   onHandoffConfirmedScope,
   onGuidedProjectStageConfirmed,
   onGuidedBoqHandoff,
+  onApplyBoqProposal,
 }) {
   const [request, setRequest] = useState("");
   const [turns, setTurns] = useState([]);
@@ -628,6 +724,7 @@ export default function ConversationalQsWorkspace({
     createConversationContext()
   );
   const [isProcessing, setIsProcessing] = useState(false);
+  const [modelUnavailable, setModelUnavailable] = useState(false);
   const [error, setError] = useState("");
   const inputRef = useRef(null);
   const historyRef = useRef(null);
@@ -745,6 +842,84 @@ export default function ConversationalQsWorkspace({
         documentContext,
         conversationContext,
       });
+      const proposalContext = {
+        projectSessionId: projectKey,
+        projectId,
+        workflowContextId,
+      };
+      const boqProposal = createConversationalBoqAction(trimmed, existingItems, proposalContext) ||
+        createAnalysedRateProposal(result, proposalContext);
+      if (result.intent?.intentId === "research-source-questions" &&
+          result.intent?.resolution === "external-research-request") {
+        if (!authenticatedUser) {
+          result.conversationResponse = {
+            ...result.conversationResponse,
+            message: "External research requires a signed-in account. No external search was performed.",
+            evidenceClass: "external-research-unavailable",
+          };
+        } else {
+          try {
+            const idToken = await authenticatedUser.getIdToken();
+            const response = await fetch("/api/research", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                query: trimmed,
+                location: projectContext?.location || "",
+              }),
+            });
+            const research = await response.json();
+            result.externalResearch = research;
+            result.conversationResponse = {
+              ...result.conversationResponse,
+              message: [
+                research.message || result.conversationResponse?.message,
+                result.internalKnowledge
+                  ? "I retrieved the internal QS guidance separately and labelled its editorial status below."
+                  : null,
+              ].filter(Boolean).join(" "),
+              evidenceClass: research.ok ? "external-source-research-unverified" : "external-research-unavailable",
+            };
+          } catch {
+            result.conversationResponse = {
+              ...result.conversationResponse,
+              message: "External research could not be reached. No research findings were produced; please try again later.",
+              evidenceClass: "external-research-unavailable",
+            };
+          }
+        }
+      }
+      if (authenticatedUser && !modelUnavailable) {
+        try {
+          const idToken = await authenticatedUser.getIdToken();
+          const modelResponse = await fetch("/api/intelligence", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              request: trimmed,
+              localResult: modelContextForResult(result),
+            }),
+          });
+          const modelPayload = await modelResponse.json();
+          if (modelPayload?.code === "model-not-configured") setModelUnavailable(true);
+          if (modelResponse.ok && modelPayload?.ok && modelPayload.assistantResponse?.message) {
+            result.modelResponse = modelPayload.assistantResponse;
+            result.conversationResponse = {
+              ...result.conversationResponse,
+              message: modelPayload.assistantResponse.message,
+              followUp: modelPayload.assistantResponse.followUp || result.conversationResponse?.followUp,
+            };
+          }
+        } catch {
+          // Keep the validated local QS response when model configuration or access fails.
+        }
+      }
       const guidedPreparation = createGuidedPreparationForIntent(
         result.intent,
         preparationContext
@@ -797,6 +972,7 @@ export default function ConversationalQsWorkspace({
               ...turn,
               result,
               conversationResponse: result.conversationResponse,
+                  boqProposal,
               guidedPreparation,
               projectFactLedger: result.conversationContext?.projectFactLedger || {},
               status: "ready",
@@ -1112,8 +1288,8 @@ export default function ConversationalQsWorkspace({
         )}
       </div>
       <p className="conversation-workspace__intro">
-        Ask a QS question or describe a project task. Replies use the local
-        glossary and supported QS checks; no external model is connected.
+        Ask a QS question or describe a project task. Replies use available
+        QS knowledge and checks; model-assisted responses are used when configured.
       </p>
       {conversationContext.taskId && (
         <div className="conversation-task-state" aria-live="polite">
@@ -1218,6 +1394,7 @@ export default function ConversationalQsWorkspace({
                 onConfirmProjectFact={handleConfirmProjectFact}
                 onHandoffConfirmedScope={onHandoffConfirmedScope}
                 onGuidedPreparationAction={handleGuidedPreparationAction}
+                onApplyBoqProposal={onApplyBoqProposal}
               />
             ) : turn.result ? (
               <ConversationResponse
@@ -1225,6 +1402,7 @@ export default function ConversationalQsWorkspace({
                 onConfirmProjectFact={handleConfirmProjectFact}
                 onHandoffConfirmedScope={onHandoffConfirmedScope}
                 onGuidedPreparationAction={handleGuidedPreparationAction}
+                onApplyBoqProposal={onApplyBoqProposal}
               />
             ) : (
               <article className="conversation-turn__response" role="status">

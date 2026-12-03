@@ -375,6 +375,9 @@ export function calculateRateBuildUp({
       category: component.category || null,
       description: component.description || "",
       quantity: quantity,
+      baseQuantity: hasValue(component.baseQuantity)
+        ? parseNonNegative(component.baseQuantity)
+        : quantity,
       unit: component.unit || null,
       rateUnit: component.rateUnit || null,
       rate: rate,
@@ -575,6 +578,17 @@ export function calculateRateBuildUp({
       consistency: contextConsistent ? "consistent" : "qualified",
       issues: [...new Set(contextIssues)],
     },
+    commercialBasis: buildUp.commercialBasis || null,
+    materialWastePercent: hasValue(buildUp.materialWastePercent)
+      ? buildUp.materialWastePercent
+      : null,
+    labourProductivity: buildUp.labourProductivity || null,
+    assumptions: Array.isArray(buildUp.assumptions)
+      ? [...buildUp.assumptions]
+      : [],
+    inputIssues: Array.isArray(buildUp.inputIssues)
+      ? [...buildUp.inputIssues]
+      : [],
     calculation: {
       method:
         "Sum included component quantity × component rate, divide by the explicitly supplied output quantity, then apply the existing gross-margin formula when supplied.",

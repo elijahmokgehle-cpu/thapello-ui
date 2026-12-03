@@ -30,6 +30,7 @@ import ScopeBoqGenerator from "./components/ScopeBoqGenerator";
 import ProjectDocumentIntake from "./components/ProjectDocumentIntake";
 import BoqFinancialSummary from "./components/BoqFinancialSummary";
 import ThemeToggle from "./components/ThemeToggle";
+import ThapelloLogo from "./components/ThapelloLogo";
 import { analyzeProjectProfile } from "./lib/intelligence/rulesEngine";
 import { calculateBoqTotals } from "./lib/boq/calculateBoqTotals";
 import { buildBoqPdfPresentation } from "./lib/boq/buildBoqPdfPresentation";
@@ -777,6 +778,76 @@ export default function Page() {
     commitBoqItems(updated);
   };
 
+  const applyConversationalBoqProposal = (proposal) => {
+    const reject = (message) => {
+      setBoqWorkflowFeedback(message);
+      return false;
+    };
+    if (saveInProgressRef.current) return reject("The project is being saved. Review and confirm this BOQ change again shortly.");
+    if (proposal?.projectSessionId !== getCurrentProjectSessionIdentity() || proposal?.projectId !== (activeProjectId || null)) {
+      return reject("The project changed after this proposal was prepared. Request the BOQ action again for the active project.");
+    }
+    const currentWorkflowContextId = selectedVersionIdRef.current === "current"
+      ? boqLifecycleRef.current?.currentVersion?.id || "current"
+      : selectedVersionIdRef.current;
+    if (proposal.workflowContextId !== currentWorkflowContextId || selectedVersionIdRef.current !== "current") {
+      return reject("The BOQ version changed or is read-only. Request the action again for the current draft.");
+    }
+    const conflict = getBoqTaskConflict(unresolvedProjectConflictsRef.current, "conversational BOQ changes");
+    if (conflict) return reject(conflict.message);
+    if (!getEditableWorkflow()) return false;
+    const items = ensureBoqItemIds(boqItemsRef.current);
+    if (proposal?.kind === "add-catalogue-item") {
+      if (items.some((item) => item.catalogueItemId === proposal.catalogueItemId)) {
+        return reject("That catalogue item is already in the BOQ. No duplicate was added.");
+      }
+      const result = addSouthAfricanCatalogueItem(items, proposal.catalogueItemId);
+      if (result.reason === "line-item-limit") return reject(result.message || BOQ_LINE_ITEM_LIMIT_MESSAGE);
+      if (!result.added) return reject("The catalogue item could not be added. The BOQ was not changed.");
+      commitBoqItems(calculateBoqTotals(ensureBoqItemIds(result.items)).items);
+      setBoqWorkflowFeedback("Confirmed catalogue item added with quantity and rate unresolved. Save the project to persist it.");
+      return true;
+    }
+    const index = items.findIndex((item) => item.id === proposal.itemId);
+    const current = items[index];
+    const snapshot = proposal.snapshot;
+    if (!current || !snapshot || ["id", "name", "qty", "unit", "manualRate", "pricingBasis"].some((field) => current[field] !== snapshot[field])) {
+      return reject("That BOQ item changed after the proposal was prepared. Review the current row and request the change again.");
+    }
+    let updated;
+    if (proposal.kind === "delete") {
+      updated = items.filter((item) => item.id !== proposal.itemId);
+    } else if (proposal.kind === "analysed-rate") {
+      const currencyKey = (value) => String(value || "").trim().toUpperCase().replace(/^ZAR$/, "R");
+      const unitKey = (value) => String(value || "").toLowerCase().replace(/\s/g, "").replace(/^(?:sqm|m2|squaremetres?|squaremeters?)$/, "m²").replace(/^(?:cum|m3|cubicmetres?|cubicmeters?)$/, "m³").replace(/^(?:each|no|nr|pcs?)$/, "each");
+      if (proposal.rateAnalysisStatus !== "calculated" || !Number.isFinite(proposal.rate) || proposal.rate < 0 || unitKey(proposal.unit) !== unitKey(current.unit) || currencyKey(proposal.currency) !== currencyKey(currency)) {
+        return reject("The analysed rate is incomplete or its unit/currency does not match the BOQ item. No change was made.");
+      }
+      updated = items.map((item) => item.id === proposal.itemId
+        ? updateBoqItem(item, {
+            pricingBasis: "manual",
+            manualRate: proposal.rate,
+            rateSource: { kind: "deterministic-rate-analysis", verificationStatus: "user-supplied components; not independently verified", acceptedByUser: true, currency: proposal.currency, unit: proposal.unit },
+          })
+        : item);
+    } else if (proposal.kind === "update" && ["name", "qty", "unit"].includes(proposal.field)) {
+      const changes = proposal.changes || { [proposal.field]: proposal.value };
+      if (Object.keys(changes).some((field) => !["name", "qty", "unit"].includes(field)) ||
+          (changes.qty !== undefined && (!Number.isFinite(changes.qty) || changes.qty < 0)) ||
+          (changes.unit !== undefined && (!String(changes.unit).trim() || current.pricingBasis !== "unresolved" || current.manualRate !== undefined || current.rate !== undefined))) {
+        return reject("The proposed quantity or unit is invalid, or changing the unit would detach an existing manual rate. No change was made.");
+      }
+      updated = items.map((item) => item.id === proposal.itemId
+        ? updateBoqItem(item, changes)
+        : item);
+    } else {
+      return reject("This conversational BOQ action is not supported. No change was made.");
+    }
+    commitBoqItems(calculateBoqTotals(updated).items);
+    setBoqWorkflowFeedback("Confirmed BOQ change applied to the current draft. Save the project to persist it.");
+    return true;
+  };
+
   const moveItem = (index, offset) => {
     if (!getEditableWorkflow()) return;
     const items = ensureBoqItemIds(boqItemsRef.current);
@@ -1384,7 +1455,7 @@ export default function Page() {
   if (loading || !user) {
     return (
       <div className="loading-screen">
-        <span className="brand-mark">TH</span>
+        <ThapelloLogo variant="symbol" className="loading-screen__logo" />
         <span>Loading workspace</span>
       </div>
     );
@@ -1394,7 +1465,7 @@ export default function Page() {
     <div className="app-shell">
       <header className="app-header">
         <div className="app-header__brand">
-          <span className="brand-mark">TH</span>
+          <ThapelloLogo variant="symbol" className="app-header__logo" />
           <div>
             <strong>Thapello</strong>
             <span>Cost intelligence workspace</span>
@@ -1424,6 +1495,7 @@ export default function Page() {
 
         <ConversationalQsWorkspace
           key={projectSessionIdentity}
+          authenticatedUser={user}
           projectId={activeProjectId}
           projectContext={displayedProjectContext}
           existingItems={displayedBoq}
@@ -1438,6 +1510,7 @@ export default function Page() {
           onHandoffConfirmedScope={handleBoqScopeHandoff}
           onGuidedProjectStageConfirmed={applyGuidedProjectStage}
           onGuidedBoqHandoff={startGuidedBoqHandoff}
+          onApplyBoqProposal={applyConversationalBoqProposal}
           projectKey={projectSessionIdentity}
         />
 

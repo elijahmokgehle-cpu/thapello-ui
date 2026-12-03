@@ -8,6 +8,7 @@ import {
   registerWithEmail,
 } from "../lib/auth";
 import ThemeToggle from "../components/ThemeToggle";
+import ThapelloLogo from "../components/ThapelloLogo";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -46,12 +47,12 @@ export default function LoginPage() {
     <main className="login-page">
       <section className="login-card" aria-labelledby="login-title">
         <div className="login-brand">
-          <span className="brand-mark">TH</span>
+          <ThapelloLogo variant="full" className="login-brand__logo" />
           <span>Cost intelligence workspace</span>
           <ThemeToggle />
         </div>
         <div className="section-kicker">Secure workspace access</div>
-        <h1 id="login-title">Thapello sign in</h1>
+        <h1 id="login-title">Sign in</h1>
 
         <input
           className="login-input"

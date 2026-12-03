@@ -1,4 +1,9 @@
 import { retrieveKnowledge } from "../knowledge/retrieveKnowledge.js";
+import { calculateRateWithMargin } from "../boq/calculateBoqTotals.js";
+import {
+  getQsKnowledgeEntriesByIds,
+  searchQsKnowledge,
+} from "../knowledge/qsKnowledgeLibrary.js";
 import {
   listTerminology,
   searchTerms,
@@ -31,7 +36,7 @@ const TASK_RULES = [
     intentId: "rate-analysis",
     taskId: "rate-analysis",
     pattern:
-      /\b(?:rate analysis|analyse\b.{0,40}\brate|analyze\b.{0,40}\brate|review\b.{0,40}\brate|explain\b.{0,40}\brate|rate build[- ]?up|benchmark(?:ing)?|market rate|reasonable rate|price (?:this|that|it)|help me price|how much (?:should|would) i allow|what (?:cost )?components should i consider (?:for|in) this work|what goes into\b.{0,40}\brate|break down\b.{0,60}\b(?:cost|rate)|build up\b.{0,60}\brate)\b/i,
+      /\b(?:rate analysis|analyse\b.{0,40}\brate|analyze\b.{0,40}\brate|review\b.{0,40}\brate|explain\b.{0,40}\brate|rate build[- ]?up|benchmark(?:ing)?|market rate|reasonable rate|price (?:this|that|it)|help me price|how much (?:should|would) i allow|what (?:cost )?components should i consider (?:for|in) this work|what goes into\b.{0,40}\brate|break down\b.{0,60}\b(?:cost|rate)|build up\b.{0,60}\brate|(?:calculate|prepare|develop|produce)\b.{0,50}\brate|(?:labou?r|material)\b.{0,50}\bcomponents?\b.{0,50}\brate)\b/i,
   },
   {
     intentId: "tender-quotation-evaluation",
@@ -123,7 +128,19 @@ function normalize(value) {
 }
 
 function isEducationQuestion(text) {
-  return /^\s*(?:what(?:\s+is|\s+are|'s|\s+does)|define\b|explain\b|(?:can|could) you explain\b|tell me about\b)/i.test(text);
+  return /^\s*(?:compare\b.*\bmarkup\b.*\bmargin\b|what(?:\s+is|\s+are|'s|\s+does)|what (?:information|info|details) do i need\b|define\b|explain\b|(?:can|could) you explain\b|tell me about\b|how does\b|how do i (?:prepare|measure|assess|identify|describe|classify)\b)/i.test(text);
+}
+
+function isExternalResearchRequest(text) {
+  if (/\b(?:prepare|create|generate|build|draft)\b.{0,60}\b(?:boq|bill of quantities|schedule of quantities)\b/i.test(text)) {
+    return false;
+  }
+  return /\b(?:research|search (?:the )?(?:web|internet)|find (?:current )?(?:prices?|suppliers?|products?|technical information|datasheets?|sources?)|compare published (?:prices?|supplier)|current prices?|latest prices?|supplier prices?|published (?:labou?r|construction cost) benchmarks?)\b/i.test(text) ||
+    (/\b(?:price|prices|supplier|suppliers|manufacturer|datasheet|product specification)\b/i.test(text) &&
+      /\b(?:current|latest|find|research|compare|published|available)\b/i.test(text) &&
+      /\b(?:cement|brick|block|reinforcing|rebar|steel|roof|tile|concrete|construction|material|labou?r|product)\b/i.test(text)) ||
+    /\b(?:find|research|search)\b.{0,80}\b(?:standard|regulation|law|legislation|requirement|construction method|technical information|specification|supplier|product|source)\b/i.test(text) ||
+    /\b(?:current|latest|in[- ]force)\b.{0,60}\b(?:standard|regulation|law|legislation|requirement|construction method|technical information|specification)\b/i.test(text);
 }
 
 function isPriorResultExplanation(text, conversationContext) {
@@ -135,7 +152,7 @@ function isPriorResultExplanation(text, conversationContext) {
   );
 }
 
-function educationTermResult(text) {
+function educationTermResult(text, conversationContext = {}) {
   const normalizedText = ` ${normalize(text)} `;
   const mentions = listTerminology()
     .flatMap((entry) =>
@@ -166,12 +183,19 @@ function educationTermResult(text) {
     if (entries.length > 1) {
       return { status: "ambiguous", entries };
     }
-    return {
-      status: entries[0].definition
-        ? "found"
-        : "definition-unavailable",
-      entries,
-    };
+    if (entries[0].definition) {
+      const curated = searchQsKnowledge(text);
+      if (curated.status === "found" && curated.entries[0]?.matchType === "direct-topic") {
+        return { status: "curated-found", entries: curated.entries };
+      }
+      return { status: "found", entries };
+    }
+    if (entries.length > 1) return { status: "ambiguous", entries };
+    const partialMatches = searchTerms(text.replace(/^\s*(?:what(?:\s+is|\s+are|'s)|define|explain)\s*/i, ""));
+    if (partialMatches.length > 1) return { status: "ambiguous", entries: partialMatches };
+    const curated = searchQsKnowledge(text);
+    if (curated.status === "found") return { status: "curated-found", entries: curated.entries };
+    return { status: "definition-unavailable", entries };
   }
 
   const query = text
@@ -180,6 +204,26 @@ function educationTermResult(text) {
     .replace(/\s+(?:mean|used for)\??\s*$/i, "")
     .replace(/[?.!]+$/g, "")
     .trim();
+  if (/\bmarkup\b.*\bmargin\b/i.test(text)) {
+    const curated = searchQsKnowledge("markup versus margin");
+    if (curated.status === "found") return { status: "curated-found", entries: curated.entries };
+  }
+  const followUpIds = conversationContext?.latestAssistantResponse?.knowledgeEntryIds;
+  const isKnowledgeFollowUp = Array.isArray(followUpIds) && followUpIds.length > 0 &&
+    /^\s*(?:what about|and\b|also\b|give me an example|tell me more|how does that apply|how would that apply)\b/i.test(text);
+  if (isKnowledgeFollowUp && /give me an example|tell me more|how does that apply|how would that apply/i.test(text)) {
+    const priorEntries = getQsKnowledgeEntriesByIds(followUpIds.slice(0, 1));
+    if (priorEntries.length > 0) return { status: "curated-found", entries: priorEntries };
+  }
+  if (isKnowledgeFollowUp) {
+    const focusedFollowUp = searchQsKnowledge(query, { contextEntryIds: followUpIds });
+    if (focusedFollowUp.entries[0]?.matchType === "direct-topic") {
+      return { status: "curated-found", entries: focusedFollowUp.entries };
+    }
+  }
+  const expandedQuery = isKnowledgeFollowUp
+    ? `${getQsKnowledgeEntriesByIds(followUpIds).map(({ topic }) => topic).join(" ")} ${query}`
+    : query;
   const partialMatches = searchTerms(query);
   if (partialMatches.length > 1) {
     return {
@@ -188,18 +232,26 @@ function educationTermResult(text) {
     };
   }
   if (partialMatches.length === 1) {
+    const curated = searchQsKnowledge(expandedQuery);
+    if (curated.status === "found") return { status: "curated-found", entries: curated.entries };
     return {
       status: "partial-match",
       entries: partialMatches,
     };
   }
+  const curated = searchQsKnowledge(expandedQuery);
+  if (curated.status === "found") return { status: "curated-found", entries: curated.entries };
   return { status: "not-found", entries: [], query };
 }
 
 function hasReferentialFollowUpCue(text, conversationContext) {
   return Boolean(
     conversationContext?.taskId &&
-    /^\s*(?:what about|and\b|also\b|continue\b|let'?s continue|add\b|include\b|change\b|update\b|that\b|it\b|this\b|the previous\b)/i.test(text)
+    (
+      /^\s*(?:what about|and\b|also\b|continue\b|let'?s continue|add\b|include\b|change\b|update\b|increase\b|reduce\b|set\b|use\b|apply\b|remove\b|exclude\b|mark\b|that\b|it\b|this\b|the previous\b)/i.test(text) ||
+      (conversationContext.taskId === "rate-analysis" &&
+        /\b(?:component pricing|source reference|waste allowance|labou?r productivity|materials? cost|labou?r cost|plant cost|transport cost|not applicable)\b/i.test(text))
+    )
   );
 }
 
@@ -233,6 +285,17 @@ export function understandConversationIntent({
     intentId === "rate-analysis"
   );
   if (
+    rateRule?.pattern.test(request) &&
+    /\b(?:calculate|prepare|develop|produce)\b/i.test(request) &&
+    /\b(?:rate analysis|rate build[- ]?up|rate per|construction rate)\b/i.test(request)
+  ) {
+    return {
+      ...rateRule,
+      route: "qs-task",
+      resolution: "deterministic-pattern",
+    };
+  }
+  if (
     isEducationQuestion(request) &&
     (/\b(?:(?:current|market|reasonable|going)\s+rate|rate\s+for)\b/i.test(request) ||
       /\bwhat (?:cost )?components should i consider (?:for|in) this work\b/i.test(request)) &&
@@ -253,8 +316,29 @@ export function understandConversationIntent({
       followUpKind: "result-explanation",
     };
   }
-  if (isEducationQuestion(request)) {
-    const termResult = educationTermResult(request);
+  if (
+    /\b(?:jbcc|joint building contracts committee)\b.{0,60}\b(?:clause|section)\s+\d+[a-z]?\b/i.test(request) ||
+    /\b(?:clause|section)\s+\d+[a-z]?\b.{0,60}\b(?:jbcc|joint building contracts committee)\b/i.test(request)
+  ) {
+    return {
+      intentId: null,
+      route: "clarification",
+      resolution: "ambiguous",
+      clarificationKind: "contract-edition",
+      candidates: [],
+    };
+  }
+  if (isExternalResearchRequest(request)) {
+    return {
+      intentId: "research-source-questions",
+      route: "guidance",
+      resolution: "external-research-request",
+    };
+  }
+  const knowledgeFollowUp = Array.isArray(conversationContext?.latestAssistantResponse?.knowledgeEntryIds) &&
+    /^\s*(?:what about|and\b|also\b|give me an example|tell me more|how does that apply|how would that apply)\b/i.test(request);
+  if (isEducationQuestion(request) || knowledgeFollowUp) {
+    const termResult = educationTermResult(request, conversationContext);
     return {
       intentId: "general-qs-education",
       route: "education",
@@ -308,6 +392,8 @@ export function understandConversationIntent({
     };
   }
 
+  // External lookup is reserved for explicit requests for current, supplier,
+  // product, technical-source, or web evidence. Ordinary QS questions stay local.
   if (hasReferentialFollowUpCue(request, conversationContext)) {
     const referenceKind = /^\s*(?:what about|add\b|include\b)/i.test(request)
       ? "scope-reference"
@@ -434,6 +520,44 @@ function taskOpening(intentId, projectInformation = {}) {
 
 function educationResponse(intent, text) {
   const termResult = intent.termResult;
+  if (termResult?.status === "curated-found") {
+    const entry = termResult.entries[0];
+    const markupComparison = text.match(/(\d+(?:\.\d+)?)\s*%\s*markup\b[\s\S]{0,50}?(\d+(?:\.\d+)?)\s*%\s*(?:profit\s+)?margin\b/i);
+    if (markupComparison) {
+      const markupPercent = Number(markupComparison[1]);
+      const marginPercent = Number(markupComparison[2]);
+      const marginResult = calculateRateWithMargin(100, marginPercent);
+      if (Number.isFinite(markupPercent) && markupPercent >= 0 && marginResult.status === "calculated") {
+        const markupPrice = 100 * (1 + markupPercent / 100);
+        const equivalentMargin = markupPrice > 0 ? (markupPrice - 100) / markupPrice * 100 : 0;
+        return {
+          message: `Using a base cost of 100: a ${markupPercent}% markup gives a price of ${markupPrice.toFixed(2)} and a ${equivalentMargin.toFixed(2)}% gross margin. A ${marginPercent}% gross margin gives a price of ${marginResult.rate.toFixed(2)}. Markup is calculated on cost; margin is calculated as profit divided by selling price. This is an explanatory comparison and has not changed any rate-analysis inputs.\n\nSource: Thapello's local QS knowledge library; foundational editorial content, not independently verified against a named source.`,
+          evidenceClass: "general-construction-knowledge",
+          knowledgeEntryIds: [entry.id],
+          knowledgeSource: "curated-local-library",
+          verificationStatus: entry.verificationStatus,
+          professionalReviewStatus: entry.professionalReviewStatus,
+        };
+      }
+    }
+    const details = [
+      `**${entry.topic}**: ${entry.definition}`,
+      `**Practical application**: ${entry.application}`,
+      entry.example ? `**Example**: ${entry.example}` : null,
+      entry.considerations
+        ? `**Considerations**: ${Array.isArray(entry.considerations) ? entry.considerations.join(" ") : entry.considerations}`
+        : null,
+      `Source: Thapello's local QS knowledge library; foundational editorial content, not independently verified against a named source. Professional review is pending.`,
+    ].filter(Boolean);
+    return {
+      message: details.join("\n\n"),
+      evidenceClass: "general-construction-knowledge",
+      knowledgeEntryIds: [entry.id],
+      knowledgeSource: "curated-local-library",
+      verificationStatus: entry.verificationStatus,
+      professionalReviewStatus: entry.professionalReviewStatus,
+    };
+  }
   if (termResult?.status === "ambiguous") {
     const names = termResult.entries.map(({ term }) => term);
     return {
@@ -455,8 +579,8 @@ function educationResponse(intent, text) {
   if (!entry) {
     return {
       message:
-        "I can explain that in a construction or QS context. I don't have a sufficiently specific glossary match yet, so I won't guess at the meaning.",
-      followUp: "Which term or part of the process would you like explained?",
+        "I don't have a sufficiently specific local QS knowledge entry for that question, and I don't have live external research available here, so I won't guess.",
+      followUp: "Could you name the QS term or provide the project context you want explained?",
       evidenceClass: "not-established",
     };
   }
@@ -566,6 +690,13 @@ function taskResponse(intent, result, conversationContext, text) {
   }
 
   if (result.status === "clarification-required") {
+    if (intent?.clarificationKind === "contract-edition") {
+      return {
+        message: "I haven't searched for or interpreted a clause yet because its wording depends on the specific JBCC form and edition.",
+        followUp: "Which JBCC contract form and edition/year should I use, and are there project amendments or particulars to consider?",
+        evidenceClass: "intent-ambiguous",
+      };
+    }
     const candidates = result.understood?.candidateTasks || [];
     const labels = candidates.map(({ label }) => label).filter(Boolean);
     return {
@@ -732,18 +863,74 @@ function taskResponse(intent, result, conversationContext, text) {
   if (taskId === "rate-analysis" && result.results?.rateAnalysis?.rateBuildUp) {
     const buildUp = result.results.rateAnalysis.rateBuildUp;
     const calculation = buildUp.calculation;
-    if (calculation?.rate !== undefined && calculation?.rate !== null && calculation?.currency) {
-      return {
-        message: `${opening} The supplied components calculate to ${calculation.currency} ${Number(calculation.rate).toFixed(2)} per ${calculation.outputUnit || "unit not stated"}. Component inputs remain supplied and unverified; check the included components, specification, location, pricing date, and source references before relying on the result.`,
-        evidenceClass: "calculated-from-user-supplied-inputs",
-      };
+    const hasFinalRate = Number.isFinite(calculation?.rate);
+    const hasProvisionalRate = Number.isFinite(calculation?.provisionalRate);
+    const lineItems = (calculation?.components || []).map((component) =>
+      `${component.description}: ${component.quantity ?? "?"} ${component.unit || "unit"}${component.baseQuantity !== null && component.baseQuantity !== component.quantity ? ` (base ${component.baseQuantity})` : ""} × ${component.currency || calculation.currency || "currency not supplied"} ${component.rate ?? "?"}/${component.rateUnit || "unit"} = ${component.extendedAmount === null ? "amount unavailable" : `${component.currency || calculation.currency || ""} ${component.extendedAmount.toFixed(2)}`}`
+    );
+    const categoryLines = (calculation?.componentTotals || [])
+      .filter(({ amount }) => amount !== null)
+      .map(({ category, currency, amount }) => `${category}: ${currency || calculation.currency || ""} ${amount.toFixed(2)}`);
+    const rateLabel = hasFinalRate && calculation.currency
+      ? `Calculated unit rate: ${calculation.currency} ${calculation.rate.toFixed(2)} per ${calculation.outputUnit || "unit not stated"}.`
+      : hasProvisionalRate && calculation.currency
+        ? `Provisional unit rate: ${calculation.currency} ${calculation.provisionalRate.toFixed(2)} per ${calculation.outputUnit || "unit not stated"}.`
+        : "No total unit rate is available yet; I haven't inferred missing component amounts.";
+    const marginDescription = buildUp.commercialBasis?.type === "markup-on-cost"
+      ? `The stated ${buildUp.commercialBasis.percent}% markup is applied to cost; equivalent gross margin is ${Number(calculation.marginPercent || 0).toFixed(2)}% of selling price.`
+      : calculation.marginProvided
+        ? `Gross margin: ${calculation.marginPercent}% of selling price; selling rate uses base cost ÷ (1 − margin).`
+        : "No overhead or profit percentage has been applied.";
+    const unresolved = (calculation?.componentTotals || [])
+      .filter(({ applicability }) => applicability === "unresolved")
+      .map(({ category }) => category);
+    const missing = buildUp.missingInformation?.map(({ reason }) => reason).filter(Boolean) || [];
+    const followUpNeeds = [];
+    if (!buildUp.context?.description) followUpNeeds.push("the work item description");
+    if (!calculation?.outputUnit) followUpNeeds.push("the output measurement unit");
+    if (!buildUp.context?.specification) followUpNeeds.push("the complete work specification");
+    if (!(calculation?.components || []).length) {
+      followUpNeeds.push(`component consumption and price for each applicable resource per 1 ${calculation?.outputUnit || "output unit"}`);
     }
-    if (calculation?.provisionalRate !== undefined && calculation?.provisionalRate !== null && calculation?.currency) {
-      return {
-        message: `${opening} The supplied components produce a provisional rate of ${calculation.currency} ${Number(calculation.provisionalRate).toFixed(2)} per ${calculation.outputUnit || "unit not stated"}. Unresolved applicability or pricing context prevents a confirmed rate; the supplied inputs are not independently verified.`,
-        evidenceClass: "provisional-calculation-from-user-supplied-inputs",
-      };
+    if (unresolved.length) followUpNeeds.push(`whether these categories apply or are not applicable: ${unresolved.join(", ")}`);
+    if (!calculation?.currency) followUpNeeds.push("the component currency");
+    if (!buildUp.context?.pricingDate || !buildUp.context?.location) {
+      followUpNeeds.push("component price date and location, if you have them");
     }
+    if (buildUp.context?.issues?.some((issue) => /source reference/i.test(issue))) {
+      followUpNeeds.push("a source reference for the supplied prices, if available");
+    }
+    const followUp = hasFinalRate
+      ? "Review the build-up and source inputs. What would you like to revise?"
+      : `To continue, please provide ${followUpNeeds.length ? followUpNeeds.join("; ") : "any missing inputs identified above"}. Example material line: “50 bricks per m² at R3.50 each.” No default consumption or market price is assumed.`;
+    return {
+      message: [
+        opening,
+        `Work item: ${buildUp.context?.description || result.results.rateAnalysis.context?.description || "Rate analysis"}; output basis: 1 ${calculation?.outputUnit || "unit not yet supplied"}.`,
+        lineItems.length ? `Component calculations: ${lineItems.join("; ")}.` : "No component inputs have been supplied yet.",
+        categoryLines.length ? `Direct component subtotals: ${categoryLines.join("; ")}.` : null,
+        Number.isFinite(calculation?.knownCostSubtotal)
+          ? `Known direct cost subtotal: ${calculation.currency || "currency not supplied"} ${calculation.knownCostSubtotal.toFixed(2)} per ${calculation.outputQuantity} ${calculation.outputUnit || "output unit"}.`
+          : null,
+        marginDescription,
+        rateLabel,
+        unresolved.length ? `Applicability not yet confirmed for: ${unresolved.join(", ")}.` : null,
+        buildUp.materialWastePercent !== null && buildUp.materialWastePercent !== undefined
+          ? `User-specified material waste allowance: ${buildUp.materialWastePercent}%, applied to the stated material quantities.`
+          : null,
+        missing.length ? `Outstanding information: ${[...new Set(missing)].join("; ")}.` : null,
+        buildUp.inputIssues?.length ? `Input issues: ${buildUp.inputIssues.join("; ")}.` : null,
+        buildUp.errors?.length ? `Validation errors: ${buildUp.errors.join("; ")}.` : null,
+        buildUp.assumptions?.length ? `Calculation basis: ${buildUp.assumptions.join(" ")}` : null,
+        "Inputs and prices are user supplied and not independently verified; this is not a market benchmark.",
+      ].filter(Boolean).join(" "),
+      followUp,
+      evidenceClass: hasFinalRate
+        ? "calculated-from-user-supplied-inputs"
+        : hasProvisionalRate
+          ? "provisional-calculation-from-user-supplied-inputs"
+          : "incomplete-user-supplied-rate-analysis",
+    };
   }
 
   if (result.status === "request-information" && next) {
@@ -817,5 +1004,8 @@ export function retrieveConversationalKnowledge(text) {
   if (typeof text !== "string" || text.trim() === "") {
     throw new TypeError("text must be a non-empty string");
   }
-  return retrieveKnowledge({ query: text });
+  return {
+    ...retrieveKnowledge({ query: text }),
+    curatedQsKnowledge: searchQsKnowledge(text),
+  };
 }

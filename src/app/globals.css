@@ -3232,6 +3232,39 @@ body {
   margin-left: auto;
 }
 
+.thapello-logo {
+  display: block;
+  flex: none;
+  line-height: 0;
+  object-fit: contain;
+}
+
+.app-header__logo {
+  width: 36px;
+  height: 34px;
+}
+
+.loading-screen__logo {
+  width: 44px;
+  height: 40px;
+}
+
+.login-brand__logo {
+  width: 150px;
+  height: 34px;
+}
+
+@media (max-width: 420px) {
+  .login-brand > span {
+    display: none;
+  }
+
+  .login-brand__logo {
+    width: 140px;
+    height: 32px;
+  }
+}
+
 .login-card .section-kicker {
   margin-bottom: -12px;
 }

@@ -1,7 +1,9 @@
 import { processQsTask } from "./qsTaskEngine.js";
 import { RATE_BUILD_UP_CATEGORIES } from "./calculateRateBuildUp.js";
+import { updateRateAnalysisDraft } from "./rateAnalysisConversation.js";
 import { serializeBoqItems } from "../boq/boqItemContract.js";
 import { normalizeDocumentContext } from "./conversationDocumentContext.js";
+import { searchQsKnowledge } from "../knowledge/qsKnowledgeLibrary.js";
 import {
   continueConversationRequest,
   createConversationContext,
@@ -21,6 +23,24 @@ function normalizeMatchText(value) {
   return typeof value === "string"
     ? value.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ")
     : "";
+}
+
+function combinedInternalResearchQuery(text) {
+  const internalCue = /\b(?:explain|what is|what are|how (?:do|does|is|are)|difference between|methodology|how should)\b/i;
+  const externalCue = /\b(?:research|search (?:the )?(?:web|internet)|find|current prices?|latest prices?|supplier prices?|published sources?)\b/i;
+  for (const match of text.matchAll(/\b(?:and|also|then)\b/gi)) {
+    const left = text.slice(0, match.index).trim();
+    const right = text.slice(match.index + match[0].length).trim();
+    if (internalCue.test(left) && externalCue.test(right)) return left;
+    if (externalCue.test(left) && internalCue.test(right)) return right;
+  }
+  return null;
+}
+
+function knowledgeContextEntryIds(text, conversationContext) {
+  const hasContextCue = /^\s*(?:what about|and\b|also\b|tell me more|how does that apply|how would that apply)\b/i.test(text);
+  const ids = conversationContext?.latestAssistantResponse?.knowledgeEntryIds;
+  return hasContextCue && Array.isArray(ids) ? ids : [];
 }
 
 function matchRateBoqItem(text, items) {
@@ -409,6 +429,8 @@ export function submitConversationRequest({
       )
     );
   let result = reusableResult;
+  let rateAnalysisTarget = null;
+  let rateDraftForContext = null;
   if (shouldRunTaskEngine && !reusableResult) {
     const rateRequestText = selectedTaskId === "rate-analysis" &&
       initialIntent.followUpKind === "clarification-answer"
@@ -418,9 +440,35 @@ export function submitConversationRequest({
       ...projectContext,
       ...continuity.accumulatedProject,
     };
+    const conversationalRateDraft = selectedTaskId === "rate-analysis" &&
+      !rateRequest && !rateBuildUp
+        ? updateRateAnalysisDraft({
+            text,
+            previousDraft: initialIntent.route === "follow-up" &&
+              conversationContext?.taskId === "rate-analysis"
+                ? conversationContext.rateAnalysisDraft
+                : null,
+            projectContext: rateProjectContext,
+          })
+        : null;
+    rateDraftForContext = conversationalRateDraft;
     const rateItemMatch = selectedTaskId === "rate-analysis"
       ? matchRateBoqItem(rateRequestText, existingItems)
       : null;
+    if (rateItemMatch && typeof rateItemMatch.item.id === "string") {
+      rateAnalysisTarget = {
+        itemId: rateItemMatch.item.id,
+        position: rateItemMatch.index + 1,
+        snapshot: {
+          id: rateItemMatch.item.id,
+          name: rateItemMatch.item.name,
+          qty: rateItemMatch.item.qty,
+          unit: rateItemMatch.item.unit,
+          manualRate: rateItemMatch.item.manualRate,
+          pricingBasis: rateItemMatch.item.pricingBasis,
+        },
+      };
+    }
     const selectedItems = selectedTaskId === "boq-review" ||
       selectedTaskId === "boq-pricing" ||
       selectedTaskId === "cost-estimating" ||
@@ -431,10 +479,10 @@ export function submitConversationRequest({
           : existingItems;
     const selectedRateRequest = rateRequest || (rateItemMatch
       ? rateRequestForBoqItem(rateItemMatch.item, rateProjectContext)
-      : null);
+      : conversationalRateDraft?.request || null);
     const selectedRateBuildUp = rateBuildUp || (rateItemMatch
       ? rateBuildUpForBoqItem(rateItemMatch.item, rateItemMatch.index, rateProjectContext)
-      : null);
+      : conversationalRateDraft?.buildUp || null);
     const taskInput = {
       request: continuity.latestRequestText,
       projectInformation: continuity.accumulatedProject,
@@ -496,6 +544,16 @@ export function submitConversationRequest({
   const retrieval = intent.intentId === "research-source-questions"
     ? retrieveConversationalKnowledge(text.trim())
     : null;
+  const internalResearchQuery = intent.resolution === "external-research-request"
+    ? combinedInternalResearchQuery(text.trim())
+    : null;
+  const knowledgeQuery = internalResearchQuery ||
+    (intent.route === "education" ? text.trim() : null);
+  const knowledgeRetrieval = knowledgeQuery
+    ? searchQsKnowledge(knowledgeQuery, {
+        contextEntryIds: knowledgeContextEntryIds(text.trim(), conversationContext),
+      })
+    : null;
   const shouldAskAboutConflict =
     continuity.newConflicts.length > 0 ||
     continuity.conflictResolutionAttempts.length > 0 ||
@@ -525,6 +583,13 @@ export function submitConversationRequest({
         retrieval,
       });
   const baseConversationResponse = createBaseConversationResponse();
+  const responseWithKnowledgeContext = internalResearchQuery && knowledgeRetrieval?.entries.length
+    ? {
+        ...baseConversationResponse,
+        knowledgeEntryIds: knowledgeRetrieval.entries.map(({ id }) => id),
+        knowledgeSource: "curated-local-library",
+      }
+    : baseConversationResponse;
   const resolvedConversationResponse = isResultExplanation && !reusableResult
     ? {
         message: "I can’t safely reuse that earlier assessment because the selected project or BOQ context has changed, or no matching result is available.",
@@ -532,7 +597,7 @@ export function submitConversationRequest({
         evidenceClass: "missing-information",
         intentId: "follow-up",
       }
-    : baseConversationResponse;
+    : responseWithKnowledgeContext;
   const conversationResponse = shouldAskAboutConflict
     ? {
         ...resolvedConversationResponse,
@@ -546,22 +611,32 @@ export function submitConversationRequest({
       }
     : resolvedConversationResponse;
 
+  const updatedConversationContext = buildUpdatedConversationContext({
+    result,
+    continuity,
+    text: text.trim(),
+    documentContext: normalizedDocumentContext,
+    selectedTaskId,
+    intent,
+    conversationResponse,
+    workflowKey: currentWorkflowKey,
+  });
+  if (rateDraftForContext) {
+    updatedConversationContext.rateAnalysisDraft = rateDraftForContext;
+  }
+
   return {
     ...(result || {}),
+    ...(rateAnalysisTarget ? { rateAnalysisTarget } : {}),
     status: result?.status || "conversational-response",
     taskResult: result,
     documentContext: normalizedDocumentContext,
     intent,
     conversationResponse,
-    conversationContext: buildUpdatedConversationContext({
-      result,
-      continuity,
-      text: text.trim(),
-      documentContext: normalizedDocumentContext,
-      selectedTaskId,
-      intent,
-      conversationResponse,
-      workflowKey: currentWorkflowKey,
-    }),
+    conversationContext: updatedConversationContext,
+    ...(knowledgeRetrieval ? { knowledgeRetrieval } : {}),
+    ...(internalResearchQuery && knowledgeRetrieval?.entries.length
+      ? { internalKnowledge: knowledgeRetrieval }
+      : {}),
   };
 }

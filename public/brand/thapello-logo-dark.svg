@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="80" viewBox="0 0 360 80" role="img" aria-labelledby="title">
+  <title id="title">Thapello</title>
+  <path fill="#F4F1E9" d="M8 8h74v18H54v46H36V26H8z"/>
+  <path fill="#F28C28" d="M64 8h18v6L70 26H53l11-12z"/>
+  <text x="101" y="57" fill="#F4F1E9" font-family="Arial, Helvetica, sans-serif" font-size="43" font-weight="700" letter-spacing="-1.7">Thapello</text>
+</svg>
