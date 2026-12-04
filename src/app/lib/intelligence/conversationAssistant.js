@@ -499,7 +499,7 @@ function taskOpening(intentId, projectInformation = {}) {
     : "";
   const openings = {
     "boq-preparation":
-      "We can develop the BOQ progressively from the defined scope and an approved structure. I won't infer measured quantities from drawings or information that has not been supplied.",
+      "Absolutely, I can work through the BOQ with you. We can start with the scope you have and build it up step by step; I’ll keep quantities and assumptions clear and won’t invent measurements or details that haven’t been supplied.",
     "scope-assessment":
       "I can identify potential scope activities and gaps from the information provided; catalogue matches remain candidates rather than a confirmed scope.",
     "rate-analysis":

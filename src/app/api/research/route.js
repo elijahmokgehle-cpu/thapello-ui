@@ -2,11 +2,43 @@ import { verifyFirebaseIdToken } from "../../lib/research/firebaseIdToken.js";
 import { searchResearchProvider } from "../../lib/research/researchProvider.js";
 
 export const runtime = "nodejs";
+const MAX_RESEARCH_REQUEST_BYTES = 16 * 1024;
 
 const json = (body, status = 200) => Response.json(body, {
   status,
   headers: { "Cache-Control": "no-store" },
 });
+
+async function readBoundedBody(request) {
+  const declaredLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_RESEARCH_REQUEST_BYTES) return null;
+
+  const reader = request.body?.getReader();
+  if (!reader) return "";
+  const chunks = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_RESEARCH_REQUEST_BYTES) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
 
 export function createResearchPostHandler({
   verifyToken = verifyFirebaseIdToken,
@@ -25,7 +57,13 @@ export function createResearchPostHandler({
     }
 
     let body;
-    try { body = await request.json(); } catch {
+    try {
+      const rawBody = await readBoundedBody(request);
+      if (rawBody === null) {
+        return json({ ok: false, code: "request-too-large", message: "The research request is too large." }, 413);
+      }
+      body = JSON.parse(rawBody);
+    } catch {
       return json({ ok: false, code: "invalid-request", message: "A valid research query is required." }, 400);
     }
     const query = typeof body?.query === "string" ? body.query.trim() : "";

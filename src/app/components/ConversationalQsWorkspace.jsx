@@ -5,7 +5,6 @@ import { submitConversationRequest } from "../lib/intelligence/conversationQsSer
 import { createAnalysedRateProposal, createConversationalBoqAction } from "../lib/boq/conversationalBoqAction";
 import {
   adoptConfirmedProjectFacts,
-  confirmProjectFact,
   createConversationContext,
 } from "../lib/intelligence/conversationContinuity";
 import { detectConversationExportFormats } from "../lib/intelligence/conversationExportFormats";
@@ -33,11 +32,11 @@ import {
 import { getConfirmedBoqScopeHandoff } from "../lib/boq/conversationScopeHandoff";
 import GuidedPreparationCard from "./GuidedPreparationCard";
 import { markGuidedConstructionForReview } from "../lib/intelligence/guidedConstruction.js";
+import { statusDescription } from "../lib/intelligence/conversationStatus.js";
 
 const STARTERS = [
   "Help me prepare a BOQ for a residential building.",
   "Assess the scope of work for my construction project.",
-  "Review the documents I uploaded.",
   "Review missing information in my project.",
   "Help me understand the requirements for a construction cost assessment.",
 ];
@@ -109,251 +108,8 @@ function guidedContext({ projectId, projectKey, workflowContextId, projectContex
   };
 }
 
-function hasItems(value) {
-  return Array.isArray(value) && value.length > 0;
-}
-
-function ResultSection({ title, items, renderItem }) {
-  if (!hasItems(items)) return null;
-  return (
-    <section className="conversation-result__section">
-      <h4>{title}</h4>
-      <ul>
-        {items.map((item, index) => (
-          <li key={`${title}-${index}`}>
-            {renderItem ? renderItem(item) : String(item)}
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-function ResultDetails({ result }) {
-  if (!result) return null;
-
-  const coverage = result.capability?.coverage;
-  const unsupported =
-    result.status === "unsupported" || coverage === "unsupported";
-  const statusLabel =
-    result.status === "request-information"
-      ? "Information required"
-      : result.status === "qualified"
-        ? "Qualified assessment"
-        : unsupported
-          ? "Unsupported request"
-          : result.status === "invalid-input"
-            ? "Invalid input"
-            : "Response";
-
-  const questions = result.informationAssessment?.questions;
-  const evidenceEntries = [
-    ...(result.evidence?.userProvided || []),
-    ...(result.evidence?.extractedDocuments || []),
-    ...(result.evidence?.calculations || []),
-    ...(result.evidence?.referenceRates || []),
-  ];
-  const documentFindings = result.documentReview?.findings || [];
-  const documentStatements = (result.documentReview?.categories || [])
-    .flatMap((category) =>
-      (category.statements || []).map((statement) => ({
-        ...statement,
-        category: category.label,
-      }))
-    );
-  const boqReviewFindings = result.results?.boqReview?.findings || [];
-  const boqPricing = result.results?.boqPricing;
-  const rateBuildUp = result.results?.rateAnalysis?.rateBuildUp;
-  const rateCalculation = rateBuildUp?.calculation;
-  const rateComponents = Array.isArray(rateCalculation?.components)
-    ? rateCalculation.components
-    : [];
-
-  return (
-    <article className="conversation-turn__response">
-      <div className="conversation-result__header">
-        <div>
-          <span className="conversation-result__status">{statusLabel}</span>
-          {result.understood?.label && (
-            <h3>{result.understood.label}</h3>
-          )}
-        </div>
-        {coverage && coverage !== "unavailable" && (
-          <span className={`conversation-result__coverage conversation-result__coverage--${coverage}`}>
-            {coverage} capability
-          </span>
-        )}
-      </div>
-
-      {unsupported && (
-        <p className="conversation-result__notice">
-          Thapello cannot perform this request yet. The existing deterministic
-          QS capabilities and their limits are shown below.
-        </p>
-      )}
-
-      {result.status === "qualified" && (
-        <p className="conversation-result__notice">
-          This is a provisional or qualified assessment, not a confirmed QS conclusion.
-        </p>
-      )}
-
-      <ResultSection
-        title="Work performed"
-        items={result.workPerformed}
-        renderItem={(item) =>
-          typeof item === "string"
-            ? item
-            : `${item.description || item.capability || "Task assessment"}${item.status ? ` — ${item.status}` : ""}`
-        }
-      />
-
-      <ResultSection
-        title="Evidence and source records"
-        items={evidenceEntries}
-        renderItem={(item) =>
-          typeof item === "string"
-            ? item
-            : `${item.description || item.label || item.kind || "Evidence"}${item.sourceReference ? ` — ${item.sourceReference}` : ""}${item.evidenceClass ? ` (${item.evidenceClass})` : ""}`
-        }
-      />
-
-      <ResultSection
-        title="Document findings"
-        items={documentFindings}
-        renderItem={(item) => {
-          const sourceList = Array.isArray(item.sourceReferences)
-            ? item.sourceReferences
-                .map((source) =>
-                  `${source.filename || "Unnamed document"}${source.sourceReference ? `, ${source.sourceReference}` : ""}`
-                )
-                .join("; ")
-            : `${item.filename || "Unnamed document"}${item.sourceReference ? `, ${item.sourceReference}` : ""}`;
-          return `${item.title || item.kind || "Document finding"} — ${sourceList}${
-            item.evidenceStatus ? ` (${item.evidenceStatus})` : ""
-          }${item.interpretation ? `. ${item.interpretation}` : ""}`;
-        }}
-      />
-
-      <ResultSection
-        title="Document statements"
-        items={documentStatements}
-        renderItem={(item) =>
-          `${item.category || "Document statement"} — ${item.filename || "Unnamed document"}${
-            item.sourceReference ? `, ${item.sourceReference}` : ""
-          } (${item.evidenceStatus || "extracted-unverified"}): ${item.text}`
-        }
-      />
-
-      <ResultSection
-        title="BOQ review findings"
-        items={boqReviewFindings}
-        renderItem={(finding) =>
-          `${finding.severity || "review"}: ${finding.message || finding.type}${finding.index !== undefined ? ` (item ${finding.index + 1})` : ""}`
-        }
-      />
-
-      {boqPricing?.pricing && (
-        <ResultSection
-          title="BOQ pricing summary"
-          items={[boqPricing.pricing]}
-          renderItem={(pricing) => pricing.classification === "complete"
-            ? `Confirmed calculated total: ${pricing.currency || ""} ${pricing.confirmedGrandTotal}`
-            : pricing.provisionalSubtotal !== null && pricing.provisionalSubtotal !== undefined
-              ? `Known provisional subtotal: ${pricing.currency || ""} ${pricing.provisionalSubtotal}; outstanding items prevent a confirmed total.`
-              : `Confirmed total unavailable (${pricing.classification || "incomplete pricing"}).`}
-        />
-      )}
-
-      {rateBuildUp && (
-        <ResultSection
-          title={`Supplied rate build-up${rateBuildUp.status ? ` · ${rateBuildUp.status}` : ""}`}
-          items={rateComponents}
-          renderItem={(component) =>
-            `${component.category || "Component"}: ${component.description || "Unlabelled input"} — ${component.extendedAmount === null ? "amount unavailable" : `${component.currency || rateCalculation?.currency || ""} ${component.extendedAmount}`} (${component.status}; supplied and not independently verified)${component.sourceReference ? ` · ${component.sourceReference}` : ""}`
-          }
-        />
-      )}
-
-      {rateCalculation?.componentTotals && (
-        <ResultSection
-          title="Rate build-up component totals"
-          items={rateCalculation.componentTotals.filter(({ amount }) => amount !== null)}
-          renderItem={(component) =>
-            `${component.category}: ${component.currency || rateCalculation.currency || ""} ${component.amount}`
-          }
-        />
-      )}
-
-      <ResultSection
-        title="Missing information"
-        items={result.missingInformation}
-        renderItem={(item) => item.label || item.reason || item.field || String(item)}
-      />
-
-      <ResultSection
-        title="Clarification questions"
-        items={questions}
-        renderItem={(item) =>
-          typeof item === "string"
-            ? item
-            : `${item.question || item.label || item.fieldId}${item.why ? ` — ${item.why}` : ""}`
-        }
-      />
-
-      <ResultSection
-        title="Risks and warnings"
-        items={result.risks}
-        renderItem={(item) =>
-          typeof item === "string"
-            ? item
-            : `${item.explanation || item.kind || "Risk"}${item.sourceReferences?.length ? " — source reference retained" : ""}`
-        }
-      />
-
-      <ResultSection
-        title="Limitations"
-        items={[
-          ...(result.limitations || []),
-          ...(result.capability?.limitations || []),
-        ]}
-      />
-
-      <ResultSection
-        title="Next actions"
-        items={result.nextActions}
-      />
-
-      {result.assumptions?.length > 0 && (
-        <ResultSection
-          title="Assumptions"
-          items={result.assumptions}
-          renderItem={(item) =>
-            typeof item === "string"
-              ? item
-              : `${item.description || item.label || item.kind || "Assumption"}${item.sourceReference ? ` — ${item.sourceReference}` : ""}`
-          }
-        />
-      )}
-    </article>
-  );
-}
-
-function statusDescription(status) {
-  const labels = {
-    "request-information": "Waiting for project details",
-    qualified: "Provisional review",
-    unsupported: "Workflow not available",
-    "invalid-input": "Input needs correction",
-    "clarification-required": "Clarification needed",
-    "conversational-response": "Conversation",
-  };
-  return labels[status] || "In progress";
-}
-
 function ConversationResponse({
   turn,
-  onConfirmProjectFact,
   onHandoffConfirmedScope,
   onGuidedPreparationAction,
   onApplyBoqProposal,
@@ -361,7 +117,6 @@ function ConversationResponse({
   const response = turn.conversationResponse;
   if (!response) return null;
 
-  const facts = Object.entries(turn.projectFactLedger || {});
   const scopeHandoff = getConfirmedBoqScopeHandoff(turn);
   const boqProposal = turn.boqProposal;
   return (
@@ -446,45 +201,6 @@ function ConversationResponse({
             Confirm and apply to current draft
           </button>
         </section>
-      )}
-      {facts.length > 0 && (
-        <details className="conversation-context-details">
-          <summary>Project details used in this conversation</summary>
-          <ul>
-            {facts.map(([field, fact]) => (
-              <li key={field}>
-                <strong>{field.replace(/([a-z])([A-Z])/g, "$1 $2")}:</strong>{" "}
-                {String(fact.value ?? "")}
-                <span>
-                  {" "}· {fact.source === "project-context" ? "project details" : "conversation"}
-                  {" "}· {fact.status === "user-corrected"
-                    ? "corrected by you"
-                    : fact.status === "conflicting-user-statement"
-                      ? "conflicting; needs confirmation"
-                      : fact.userConfirmationStatus === "confirmed-by-user"
-                        ? "confirmed by you; not independently verified"
-                        : "supplied by you; not yet confirmed"}
-                </span>
-                {fact.userConfirmationStatus !== "confirmed-by-user" &&
-                  fact.status !== "conflicting-user-statement" && (
-                    <button
-                      type="button"
-                      className="button-quiet"
-                      onClick={() => onConfirmProjectFact(field)}
-                    >
-                      Confirm for project use
-                    </button>
-                  )}
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-      {turn.result?.taskResult && (
-        <details className="conversation-assessment-details">
-          <summary>QS assessment details</summary>
-          <ResultDetails result={turn.result.taskResult} />
-        </details>
       )}
       {turn.guidedPreparation && (
         <GuidedPreparationCard
@@ -712,6 +428,7 @@ export default function ConversationalQsWorkspace({
   projectKey,
   onRequestExport,
   onConversationContextChange = NOOP,
+  onConversationEntriesChange = NOOP,
   onOpenBoqWorkspace,
   onHandoffConfirmedScope,
   onGuidedProjectStageConfirmed,
@@ -750,6 +467,13 @@ export default function ConversationalQsWorkspace({
   useEffect(() => {
     onConversationContextChange(conversationContext);
   }, [conversationContext, onConversationContextChange]);
+
+  useEffect(() => {
+    onConversationEntriesChange(turns.map(({ id, request: turnRequest }) => ({
+      id,
+      label: turnRequest?.trim() || "Conversation request",
+    })));
+  }, [turns, onConversationEntriesChange]);
 
   useEffect(() => {
     if (previousProjectKey.current !== projectKey) {
@@ -1099,20 +823,6 @@ export default function ConversationalQsWorkspace({
     setError("");
   };
 
-  const handleConfirmProjectFact = (field) => {
-    const updatedContext = confirmProjectFact(conversationContext, field);
-    setConversationContext(updatedContext);
-    setTurns((current) =>
-      current.map((turn) => ({
-        ...turn,
-        projectFactLedger: {
-          ...(turn.projectFactLedger || {}),
-          [field]: updatedContext.projectFactLedger[field],
-        },
-      }))
-    );
-  };
-
   const handleGuidedPreparationAction = (turnId, action) => {
     const targetTurn = turns.find((turn) => turn.id === turnId);
     const targetSession = targetTurn?.guidedPreparation;
@@ -1373,7 +1083,7 @@ export default function ConversationalQsWorkspace({
           </div>
         )}
         {turns.map((turn) => (
-          <div className="conversation-turn" key={turn.id}>
+          <div className="conversation-turn" id={`conversation-turn-${turn.id}`} key={turn.id}>
             <article className="conversation-turn__user">
               <span>You</span>
               <p>{turn.request}</p>
@@ -1391,7 +1101,6 @@ export default function ConversationalQsWorkspace({
             ) : turn.conversationResponse ? (
               <ConversationResponse
                 turn={turn}
-                onConfirmProjectFact={handleConfirmProjectFact}
                 onHandoffConfirmedScope={onHandoffConfirmedScope}
                 onGuidedPreparationAction={handleGuidedPreparationAction}
                 onApplyBoqProposal={onApplyBoqProposal}
@@ -1399,7 +1108,6 @@ export default function ConversationalQsWorkspace({
             ) : turn.result ? (
               <ConversationResponse
                 turn={turn}
-                onConfirmProjectFact={handleConfirmProjectFact}
                 onHandoffConfirmedScope={onHandoffConfirmedScope}
                 onGuidedPreparationAction={handleGuidedPreparationAction}
                 onApplyBoqProposal={onApplyBoqProposal}

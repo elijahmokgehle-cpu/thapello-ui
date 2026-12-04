@@ -21,7 +21,7 @@ import ProjectDetailsForm from "./components/ProjectDetailsForm";
 import BOQEditor from "./components/BOQEditor";
 import BoqLifecyclePanel from "./components/BoqLifecyclePanel";
 import ExportControls from "./components/ExportControls";
-import SavedProjectsList from "./components/SavedProjectsList";
+import WorkspaceSidebar from "./components/WorkspaceSidebar";
 import ProjectIntelligenceProfile from "./components/ProjectIntelligenceProfile";
 import IntelligencePreviewPanel from "./components/IntelligencePreviewPanel";
 import PricingRequestForm from "./components/PricingRequestForm";
@@ -29,13 +29,17 @@ import SouthAfricanCatalogueBrowser from "./components/SouthAfricanCatalogueBrow
 import ScopeBoqGenerator from "./components/ScopeBoqGenerator";
 import ProjectDocumentIntake from "./components/ProjectDocumentIntake";
 import BoqFinancialSummary from "./components/BoqFinancialSummary";
+import BoqSectionManager from "./components/BoqSectionManager";
 import ThemeToggle from "./components/ThemeToggle";
+import { logoutUser } from "./lib/auth";
 import ThapelloLogo from "./components/ThapelloLogo";
 import { analyzeProjectProfile } from "./lib/intelligence/rulesEngine";
 import { calculateBoqTotals } from "./lib/boq/calculateBoqTotals";
 import { buildBoqPdfPresentation } from "./lib/boq/buildBoqPdfPresentation";
 import { buildProfessionalBoqWorkbook } from "./lib/boq/buildProfessionalBoqWorkbook";
 import { summarizeBoqFinancials } from "./lib/boq/summarizeBoqFinancials";
+import { applyGlobalBoqMargin } from "./lib/boq/applyGlobalBoqMargin";
+import { filterBoqExportSnapshot } from "./lib/boq/filterBoqExportSnapshot";
 import { generateProjectBriefPdf } from "./lib/boq/projectBrief";
 import {
   getBoqStructureById,
@@ -113,6 +117,7 @@ export default function Page() {
   const [currency, setCurrency] = useState("R");
 
   const [boq, setBoq] = useState([]);
+  const [globalMarginPercent, setGlobalMarginPercent] = useState("");
   const boqItemsRef = useRef(boq);
   const commitBoqItems = (nextItems) => {
     const resolvedItems = typeof nextItems === "function"
@@ -168,6 +173,10 @@ export default function Page() {
   );
 
   const [projects, setProjects] = useState([]);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectLoadError, setProjectLoadError] = useState("");
+  const [conversationEntries, setConversationEntries] = useState([]);
+  const [logoutError, setLogoutError] = useState("");
 
   const [requestDescription, setRequestDescription] = useState("");
   const [requestQuantity, setRequestQuantity] = useState("");
@@ -364,8 +373,13 @@ export default function Page() {
   );
 
   const loadProjects = useCallback(async () => {
+    setProjectsLoading(true);
+    setProjectLoadError("");
     try {
-      if (!user) return;
+      if (!user) {
+        setProjects([]);
+        return;
+      }
 
       const q = query(
         collection(db, "projects"),
@@ -383,8 +397,29 @@ export default function Page() {
       setProjects(loadedProjects);
     } catch (error) {
       console.error(error);
+      setProjects([]);
+      setProjectLoadError("Saved projects could not be loaded. Check the connection or project access, then retry.");
+    } finally {
+      setProjectsLoading(false);
     }
   }, [user]);
+
+  const selectConversation = (conversationId) => {
+    document.getElementById(`conversation-turn-${conversationId}`)?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  };
+
+  const handleLogout = async () => {
+    setLogoutError("");
+    try {
+      await logoutUser();
+      router.push("/login");
+    } catch {
+      setLogoutError("Unable to log out right now. Please try again.");
+    }
+  };
 
   useEffect(() => {
     if (!loading) {
@@ -558,6 +593,17 @@ export default function Page() {
     );
 
     commitBoqItems(calculateBoqTotals(updated).items);
+  };
+
+  const applyGlobalMargin = (reapply) => {
+    if (!getEditableWorkflow()) return;
+    const result = applyGlobalBoqMargin(ensureBoqItemIds(boqItemsRef.current), globalMarginPercent);
+    if (!result.valid) {
+      setBoqWorkflowFeedback("Enter a valid margin from 0% up to (but not including) 100%.");
+      return;
+    }
+    commitBoqItems(result.items);
+    setBoqWorkflowFeedback(`${reapply ? "Global margin reapplied" : "Global margin applied"} to ${result.applied} eligible item${result.applied === 1 ? "" : "s"}; ${result.skipped} skipped. Save the project to preserve changes.`);
   };
 
   const addItem = () => {
@@ -865,6 +911,7 @@ export default function Page() {
       nextDocumentSessionKey
     );
     setActiveProjectId(null);
+    setGlobalMarginPercent("");
     setDocumentSessionKey(nextDocumentSessionKey);
     setDocumentContext(createEmptyDocumentContext(nextDocumentSessionKey));
     commitBoqLifecycle(null);
@@ -894,8 +941,8 @@ export default function Page() {
     setBoqWorkflowFeedback("");
   };
 
-  const getBoqExportContext = () =>
-    createBoqExportSnapshot({
+  const getBoqExportContext = (scope = "visible", selectedIds = []) =>
+    filterBoqExportSnapshot(createBoqExportSnapshot({
       items: displayedBoq,
       sections: displayedSections,
       projectSnapshot: displayedProjectContext,
@@ -910,7 +957,7 @@ export default function Page() {
           ? { ...boqLifecycle.currentVersion }
           : { id: null, number: null, status: "draft" },
       projectInformationConflicts: displayedProjectConflicts,
-    });
+    }), scope, selectedIds);
 
   const projectBriefAvailable = Boolean(
     selectedVersionId === "current" &&
@@ -981,6 +1028,7 @@ export default function Page() {
       14,
       63
     );
+    doc.text(snapshot.version?.exportLabel || `Export scope: ${snapshot.exportScopeLabel || "All visible / active items"}`, 14, 70);
 
     const conflictRows = presentation === "external"
       ? []
@@ -992,7 +1040,7 @@ export default function Page() {
         )
         .join(" / "),
       ]);
-    let tableStart = 70;
+    let tableStart = 77;
     if (conflictRows.length > 0) {
       autoTable(doc, {
         startY: tableStart,
@@ -1018,7 +1066,7 @@ export default function Page() {
 
     const formatSummary = (value) =>
       value && Number.isFinite(value.amount)
-        ? `${exportCurrency}${value.amount.toFixed(2)}${value.status === "provisional" ? " (provisional)" : ""}`
+        ? `${exportCurrency}${value.amount.toFixed(2)}${value.status === "partial" ? " (partial / provisional)" : value.status === "provisional" ? " (provisional)" : ""}`
         : "Not available";
     const financialRows = presentation === "internal"
       ? [
@@ -1028,12 +1076,12 @@ export default function Page() {
           ["Total margin", formatSummary(financialSummary.margin)],
           ["Total manual-rate amount (before margin)", formatSummary(financialSummary.manualRateAmount)],
           ["Total excluding VAT", formatSummary(financialSummary.excludingVat)],
-          ["Total VAT", financialSummary.vatConfigured ? formatSummary({ amount: financialSummary.vatAmount, status: financialSummary.excludingVat.status }) : "Not configured"],
+          [`Total VAT (${financialSummary.vatRatePercent}%)`, financialSummary.vatConfigured ? formatSummary({ amount: financialSummary.vatAmount, status: financialSummary.excludingVat.status }) : "Not configured"],
           ["Total including VAT", financialSummary.vatConfigured ? formatSummary(financialSummary.includingVat) : "Not calculated — VAT not configured"],
         ]
       : [
           ["Total excluding VAT", formatSummary(financialSummary.excludingVat)],
-          ["Total VAT", financialSummary.vatConfigured ? formatSummary({ amount: financialSummary.vatAmount, status: financialSummary.excludingVat.status }) : "Not configured"],
+          [`Total VAT (${financialSummary.vatRatePercent}%)`, financialSummary.vatConfigured ? formatSummary({ amount: financialSummary.vatAmount, status: financialSummary.excludingVat.status }) : "Not configured"],
           ["Total including VAT", financialSummary.vatConfigured ? formatSummary(financialSummary.includingVat) : "Not calculated — VAT not configured"],
         ];
     autoTable(doc, {
@@ -1078,7 +1126,9 @@ export default function Page() {
       throw new Error("No BOQ data is available for this project.");
     }
 
-    const workbookData = buildProfessionalBoqWorkbook(snapshot);
+    const workbookData = buildProfessionalBoqWorkbook(snapshot, {
+      presentation: exportRequest?.excelPresentation || "internal",
+    });
     return {
       filename: "Thapello_AI_BOQ_Report.xlsx",
       contentType:
@@ -1423,6 +1473,7 @@ export default function Page() {
       nextDocumentSessionKey
     );
     setActiveProjectId(nextProjectId);
+    setGlobalMarginPercent("");
     setDocumentSessionKey(nextDocumentSessionKey);
     setDocumentContext(createEmptyDocumentContext(nextDocumentSessionKey));
     commitBoqLifecycle(restored.boqWorkflow || null);
@@ -1479,6 +1530,19 @@ export default function Page() {
         <ThemeToggle />
       </header>
 
+      <div className="app-content-layout">
+      <WorkspaceSidebar
+        conversations={conversationEntries}
+        projects={projects}
+        activeProjectId={activeProjectId}
+        projectLoadError={projectLoadError}
+        projectsLoading={projectsLoading}
+        onSelectConversation={selectConversation}
+        onOpenProject={openProject}
+        onRetryProjects={loadProjects}
+        onLogout={handleLogout}
+        logoutError={logoutError}
+      />
       <main className="app-main">
         <section className="workspace-intro">
           <div>
@@ -1506,6 +1570,7 @@ export default function Page() {
           documentContext={documentContext}
           onRequestExport={requestConversationExport}
           onConversationContextChange={updateConversationContext}
+          onConversationEntriesChange={setConversationEntries}
           onOpenBoqWorkspace={openBoqWorkspace}
           onHandoffConfirmedScope={handleBoqScopeHandoff}
           onGuidedProjectStageConfirmed={applyGuidedProjectStage}
@@ -1610,7 +1675,6 @@ export default function Page() {
         <BoqLifecyclePanel
           workflow={boqLifecycle}
           items={displayedBoq}
-          sections={displayedSections}
           review={boqReview}
           unresolvedProjectConflicts={unresolvedProjectConflicts}
           currency={displayedProjectContext.currency || currency}
@@ -1623,7 +1687,6 @@ export default function Page() {
           onIssue={issueBoqVersionAction}
           onReturnToDraft={returnBoqToDraftAction}
           onCreateRevision={createBoqRevisionAction}
-          onAddSection={addBoqSection}
           isSaving={isSaving}
           projectSaved={Boolean(activeProjectId)}
           canEdit={canEditBoq}
@@ -1686,6 +1749,8 @@ export default function Page() {
             maxItemsReached={boq.length >= MAX_BOQ_LINE_ITEMS}
           />
 
+          {canEditBoq && boqLifecycle?.currentVersion?.status === "draft" && <BoqSectionManager sections={displayedSections} onAddSection={addBoqSection} />}
+
           {requestFeedback && (
             <p className="request-feedback" role="status">
               {requestFeedback}
@@ -1720,6 +1785,10 @@ export default function Page() {
             }}
             benchmarks={[]}
             maxItemsReached={boq.length >= MAX_BOQ_LINE_ITEMS}
+            globalMarginPercent={globalMarginPercent}
+            onGlobalMarginChange={setGlobalMarginPercent}
+            onApplyGlobalMargin={applyGlobalMargin}
+            onSetHidden={(index, hidden) => updateItem(index, "hidden", hidden)}
           />
         </fieldset>
 
@@ -1740,17 +1809,8 @@ export default function Page() {
         />
       </details>
 
-      <section className="saved-projects-section" aria-labelledby="saved-projects-title">
-        <div className="section-heading">
-          <div>
-            <div className="section-kicker">Workspace history</div>
-            <h2 id="saved-projects-title">Saved projects</h2>
-          </div>
-          <span className="section-heading__hint">Resume a previous cost view.</span>
-        </div>
-        <SavedProjectsList projects={projects} openProject={openProject} />
-      </section>
       </main>
+      </div>
     </div>
   );
 }

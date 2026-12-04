@@ -37,6 +37,24 @@ function completeItems() {
 const fixedNow = () => new Date("2026-03-20T12:00:00.000Z");
 const sections = [{ id: "roof", label: "Roofing" }];
 
+test("hidden state survives project save and reopen and participates in version comparison", async () => {
+  const { buildProjectRecord, restoreProjectRecord } = await import("./projectPersistence.js");
+  const sourceItems = [{ ...completeItems()[0], hidden: true }];
+  const record = buildProjectRecord({ projectName: "Hidden row test", boq: sourceItems });
+  const restored = restoreProjectRecord(record);
+  assert.equal(restored.boq[0].hidden, true);
+  const changes = compareBoqVersions(sourceItems, [{ ...sourceItems[0], hidden: false }]);
+  assert.deepEqual(changes.changed[0].fields, ["hidden"]);
+});
+
+test("hidden items remain in issued snapshots and do not bypass lifecycle validation", () => {
+  const hidden = [{ ...completeItems()[0], hidden: true }];
+  const issued = issueCompleteWorkflow(createWorkflow(), hidden);
+  assert.equal(issued.issuedVersions[0].items[0].hidden, true);
+  const invalidHidden = [{ ...hidden[0], qty: -1 }];
+  assert.throws(() => issueCompleteWorkflow(createWorkflow(), invalidHidden), /Resolve BOQ validation findings/);
+});
+
 function createWorkflow() {
   return createBoqWorkflow({
     userId: "user-1",

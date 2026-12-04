@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  deriveConstructionRelevanceSignals,
   listQsTaskCapabilities,
   processQsTask,
 } from "./qsTaskEngine.js";
@@ -24,6 +25,20 @@ function document(documentId, text) {
     limitations: [],
   };
 }
+
+test("architectural drawings are requested only when preparation explicitly depends on drawings", () => {
+  const ordinary = deriveConstructionRelevanceSignals({
+    taskId: "boq-preparation",
+    requestText: "Prepare a BOQ for a residential building.",
+  });
+  const drawingBased = deriveConstructionRelevanceSignals({
+    taskId: "boq-preparation",
+    requestText: "Prepare the BOQ based on the architectural drawings.",
+  });
+
+  assert.equal(ordinary.includes("drawing-based-preparation-requested"), false);
+  assert.equal(drawingBased.includes("drawing-based-preparation-requested"), true);
+});
 
 test("infers residential BOQ preparation, reuses scope intelligence, and keeps provisional definitions ungenerated", () => {
   const result = processQsTask({

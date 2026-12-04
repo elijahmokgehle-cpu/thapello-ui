@@ -318,6 +318,14 @@ export default function GuidedPreparationCard({ session, onAction }) {
       </ol>
       {session.cards.map((card) => {
         const active = !contextChanged && session.activeCardId === card.cardId && card.status === "active";
+        const stageState = session.stages[card.stageId];
+        const stagePosition = stageList.findIndex(({ id }) => id === card.stageId);
+        const activeCard = session.cards.find(({ cardId }) => cardId === session.activeCardId);
+        const activeStagePosition = activeCard
+          ? stageList.findIndex(({ id }) => id === activeCard.stageId)
+          : -1;
+        const canRevise = card.status === "complete" && !contextChanged &&
+          (!activeCard || stagePosition < activeStagePosition);
         return (
           <article
             className={`guided-preparation__card guided-preparation__card--${card.status}`}
@@ -329,8 +337,13 @@ export default function GuidedPreparationCard({ session, onAction }) {
                 <span>{session.stages[card.stageId]?.label || "Preparation"}</span>
                 <h4>{card.title}</h4>
               </div>
-              <strong>{card.status === "complete" ? "Completed" : card.status.replaceAll("-", " ")}</strong>
+              <strong>{stageState?.reviewRequired ? "Needs review" : card.status === "complete" ? "Completed" : card.status.replaceAll("-", " ")}</strong>
             </div>
+            {stageState?.reviewRequired && (
+              <p className="guided-preparation__review-warning" role="status">
+                This earlier confirmation needs review after a change to a preceding stage. Reconfirm it before relying on the later information.
+              </p>
+            )}
             {card.introduction && <p>{card.introduction}</p>}
             {card.questions.map((question) => active ? (
               <QuestionControl
@@ -371,15 +384,16 @@ export default function GuidedPreparationCard({ session, onAction }) {
                 </button>
               </div>
             )}
-            {card.status === "complete" && !contextChanged && (
+            {canRevise && (
               <div className="guided-preparation__actions">
                 <button
                   type="button"
                   className="button-quiet"
                   onClick={() => onAction({ type: "revise-stage", sessionId: session.sessionId, stageId: card.stageId })}
                 >
-                  Revise this stage
+                  Back / revise this stage
                 </button>
+                <small>Earlier answers are retained. Later completed stages will be marked for review if they depend on a change here.</small>
               </div>
             )}
           </article>
@@ -393,7 +407,7 @@ export default function GuidedPreparationCard({ session, onAction }) {
               (latestCompleteCards.get(stageId)?.questions || []).map((question) => (
                 <div key={question.id}>
                   <dt>{question.label.replace(/ \(required for a new project\)/, "")}</dt>
-                  <dd>{summaryValue(question)}</dd>
+                  <dd>{session.stages[stageId]?.reviewRequired ? "Needs review" : summaryValue(question)}</dd>
                 </div>
               ))
             )}

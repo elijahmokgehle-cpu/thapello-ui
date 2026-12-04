@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   COMPONENT_APPLICABILITY,
   RATE_COMPONENT_FIELDS,
@@ -41,8 +41,20 @@ export default function BOQEditor({
   projectContext = {},
   benchmarks = [],
   maxItemsReached = false,
+  globalMarginPercent = "",
+  onGlobalMarginChange,
+  onApplyGlobalMargin,
+  onSetHidden,
 }) {
   const [activePricingIndex, setActivePricingIndex] = useState(null);
+  const [showHiddenItems, setShowHiddenItems] = useState(false);
+  const tableWrapRef = useRef(null);
+  const moveTable = (axis, direction) => {
+    const element = tableWrapRef.current;
+    if (!element) return;
+    if (axis === "horizontal") element.scrollBy({ left: direction * Math.max(260, element.clientWidth * 0.7), behavior: "smooth" });
+    else element.scrollBy({ top: direction * Math.max(260, element.clientHeight * 0.7), behavior: "smooth" });
+  };
   const requestSummary = summarizePricingRequests(boq);
   const referenceSummary = summarizeReferenceRateIntelligence({
     boq,
@@ -623,8 +635,16 @@ export default function BOQEditor({
           </div>
           <span className="section-heading__hint">Edit inputs in place. Calculated values are read-only.</span>
         </div>
+        <nav className="boq-table-navigation" aria-label="BOQ table navigation">
+          <span>Table navigation</span>
+          <button type="button" aria-label="Scroll BOQ columns left" onClick={() => moveTable("horizontal", -1)}>← Columns</button>
+          <button type="button" aria-label="Scroll BOQ columns right" onClick={() => moveTable("horizontal", 1)}>Columns →</button>
+          <button type="button" aria-label="Scroll BOQ rows up" onClick={() => moveTable("vertical", -1)}>↑ Rows</button>
+          <button type="button" aria-label="Scroll BOQ rows down" onClick={() => moveTable("vertical", 1)}>↓ Rows</button>
+        </nav>
         <div
           className="boq-table-wrap"
+          ref={tableWrapRef}
           role="region"
           aria-label="Scrollable BOQ table"
           tabIndex={0}
@@ -641,7 +661,17 @@ export default function BOQEditor({
             <th>Labour</th>
             <th>Other Cost</th>
             <th>Base Rate</th>
-            <th>Proposed Margin %</th>
+            <th>
+              Proposed Margin %
+              <div className="boq-global-margin">
+                <label>
+                  Global margin %
+                  <input type="number" min="0" max="99.99" step="any" value={globalMarginPercent} onChange={(event) => onGlobalMarginChange?.(event.target.value)} />
+                </label>
+                <button type="button" onClick={() => onApplyGlobalMargin?.(false)}>Apply global margin</button>
+                <button type="button" className="button-quiet" onClick={() => onApplyGlobalMargin?.(true)}>Reapply global margin</button>
+              </div>
+            </th>
             <th>Margin Amount</th>
             <th>Final Rate</th>
             <th>Line Total</th>
@@ -650,7 +680,9 @@ export default function BOQEditor({
         </thead>
 
         <tbody>
-          {boq.map((item, index) => (
+          {boq.map((item, index) => ({ item, index }))
+            .filter(({ item }) => !item.hidden)
+            .map(({ item, index }) => (
             <tr
               className={activePricingIndex === index ? "boq-table__row--selected" : undefined}
               key={item.id ?? index}
@@ -876,6 +908,7 @@ export default function BOQEditor({
                   >
                     Delete
                   </button>
+                  <button type="button" className="button-quiet" onClick={() => onSetHidden?.(index, true)}>Hide</button>
                 </div>
               </td>
             </tr>
@@ -883,6 +916,22 @@ export default function BOQEditor({
         </tbody>
       </table>
         </div>
+
+        {boq.some((item) => item.hidden) && (
+          <section className="boq-hidden-items" aria-label="Hidden BOQ items">
+            <button type="button" className="button-quiet" aria-expanded={showHiddenItems} onClick={() => setShowHiddenItems((value) => !value)}>
+              {showHiddenItems ? "Hide hidden items" : `Show Hidden Items (${boq.filter((item) => item.hidden).length})`}
+            </button>
+            {showHiddenItems && <ul>
+              {boq.map((item, index) => item.hidden ? (
+                <li key={item.id || `hidden-${index}`}>
+                  <span>Hidden · {item.name || `Item ${index + 1}`} · {item.qty ?? "Quantity unavailable"} {item.unit || ""}</span>
+                  <button type="button" className="button-secondary" onClick={() => onSetHidden?.(index, false)}>Restore</button>
+                </li>
+              ) : null)}
+            </ul>}
+          </section>
+        )}
 
         <div className="boq-section__footer">
           <button type="button" className="button-secondary" onClick={addItem} disabled={maxItemsReached}>

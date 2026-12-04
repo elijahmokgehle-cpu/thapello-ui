@@ -1,6 +1,8 @@
 import * as XLSX from "xlsx";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { buildBoqExportData } from "./buildBoqExportData.js";
+import { summarizeBoqFinancials } from "./summarizeBoqFinancials.js";
+import { calculateBoqTotals } from "./calculateBoqTotals.js";
 
 function xmlEscape(value) {
   return String(value)
@@ -66,25 +68,25 @@ function professionalStyles(currency) {
 </styleSheet>`;
 }
 
-function styleWorksheetXml(xml, styleByCell, sectionRows, headerRow, summaryRow) {
+function styleWorksheetXml(xml, styleByCell, sectionRows, headerRow, summaryRows, presentation) {
   const styled = xml.replace(/<c r="([A-Z]+\d+)"([^>]*)>/g, (tag, cell, attrs) => {
     const row = Number(cell.match(/\d+/)?.[0]);
     const column = cell.match(/[A-Z]+/)?.[0];
     let style = styleByCell[cell];
     if (style === undefined) {
       if (row === 1) style = 1;
-      else if (row >= 2 && row <= 7 && column === "A") style = 2;
-      else if (row >= 2 && row <= 7) style = 3;
+      else if (row >= 2 && row <= 4 && column.match(presentation === "external" ? /^(A|C|E)$/ : /^(A|D|G)$/)) style = 2;
+      else if (row >= 2 && row <= 4) style = 3;
       else if (row === headerRow) style = 4;
       else if (sectionRows.has(row)) style = 5;
-      else if (row === summaryRow) style = ["H", "I"].includes(column) ? 14 : 13;
+      else if (summaryRows.has(row)) style = column === (presentation === "external" ? "F" : "I") ? 14 : 13;
       else style = 6;
     }
     return `<c r="${cell}"${attrs} s="${style}">`;
   });
   const withView = styled.replace(
     /<sheetView workbookViewId="0"\/>/,
-    '<sheetView workbookViewId="0"><pane ySplit="9" topLeftCell="A10" activePane="bottomLeft" state="frozen"/></sheetView>'
+    '<sheetView workbookViewId="0"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView>'
   );
   const withPageProperties = withView.replace(
     /<worksheet([^>]*)>/,
@@ -98,57 +100,117 @@ function styleWorksheetXml(xml, styleByCell, sectionRows, headerRow, summaryRow)
 
 function addPrintTitles(workbookXml) {
   if (workbookXml.includes("_xlnm.Print_Titles")) return workbookXml;
-  const printNames = '<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">\'BOQ\'!$1:$9</definedName></definedNames>';
+  const printNames = '<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">\'BOQ\'!$1:$5</definedName></definedNames>';
   return workbookXml.includes("<calcPr")
     ? workbookXml.replace("<calcPr", `${printNames}<calcPr`)
     : workbookXml.replace("</workbook>", `${printNames}</workbook>`);
 }
 
-export function buildProfessionalBoqWorkbook(snapshot = {}) {
+export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "internal" } = {}) {
+  if (!["internal", "external"].includes(presentation)) {
+    throw new TypeError("Choose an internal or external BOQ workbook presentation.");
+  }
   const items = Array.isArray(snapshot.items) ? snapshot.items : [];
   const project = snapshot.projectSnapshot || {};
   const currency = project.currency || "R";
   const exportData = buildBoqExportData(items, currency, snapshot.sections || []);
   const version = snapshot.version || {};
+  const financial = summarizeBoqFinancials(items);
+  const projectVersion = `${version.exportLabel || (version.status === "issued" ? `Issued version ${version.number}` : `Draft version ${version.number || ""} — not issued`)}${snapshot.exportScopeLabel ? ` · ${snapshot.exportScopeLabel}` : ""}`;
+  const metadata = presentation === "external" ? [
+    ["Project", project.projectName || "Unnamed project", "Location", project.location || "Not supplied", "Area", project.area ? `${project.area} m²` : "Not supplied"],
+    ["Project type", project.projectType || "Not supplied", "Category", project.buildingCategory || "Not supplied", "Currency", currency],
+    ["Construction method", project.constructionMethod || "Not supplied", "Quality", project.qualityLevel || "Not supplied", "BOQ version", projectVersion],
+  ] : [
+    ["Project", project.projectName || "Unnamed project", "", "Location", project.location || "Not supplied", "", "Area", project.area ? `${project.area} m²` : "Not supplied", ""],
+    ["Project type", project.projectType || "Not supplied", "", "Category", project.buildingCategory || "Not supplied", "", "Currency", currency, ""],
+    ["Construction method", project.constructionMethod || "Not supplied", "", "Quality", project.qualityLevel || "Not supplied", "", "BOQ version", projectVersion, ""],
+  ];
+  const headers = presentation === "external"
+    ? ["No.", "Item description", "Quantity", "Unit", "Final unit rate", "Line amount"]
+    : ["No.", "Section", "Item description", "Quantity", "Unit", "Notes / assumptions", "Pricing status", "Rate", "Amount"];
   const rows = [
     ["BILL OF QUANTITIES"],
-    ["Project name", project.projectName || "Unnamed project"],
-    ["Location", project.location || "Not supplied"],
-    ["Building area", project.area ? `${project.area} m²` : "Not supplied"],
-    ["Project type / category", [project.projectType, project.buildingCategory].filter(Boolean).join(" / ") || "Not supplied"],
-    ["Construction method / quality", [project.constructionMethod, project.qualityLevel].filter(Boolean).join(" / ") || "Not supplied"],
-    ["Currency and BOQ version", `${currency} · ${version.status === "issued" ? `Issued version ${version.number}` : `Draft version ${version.number || ""} — not issued`}`],
-    [],
-    ["No.", "Section", "Item description", "Quantity", "Unit", "Notes / assumptions", "Pricing status", "Rate", "Amount"],
+    ...metadata,
+    headers,
   ];
+  const projectTitleMerges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }];
+  if (presentation === "internal") {
+    for (let row = 1; row <= 3; row += 1) {
+      for (const start of [1, 4, 7]) projectTitleMerges.push({ s: { r: row, c: start }, e: { r: row, c: start + (start === 7 ? 1 : 1) } });
+    }
+  }
   const sectionRows = new Set();
   const statusStyleByRow = new Map();
   let priorSection = null;
-  exportData.spreadsheetRows.forEach((line) => {
-    const section = line[1] || "Unassigned";
-    if (section !== priorSection) {
+  const calculatedItems = calculateBoqTotals(items).items;
+  const spreadsheetRows = presentation === "external"
+    ? exportData.spreadsheetRows.map((line, index) => {
+        const item = calculatedItems[index];
+        return [line[0], line[2], line[3], line[4],
+          item.pricingStatus === "complete" && Number.isFinite(item.rate) ? item.rate : "Not confirmed",
+          item.pricingStatus === "complete" && Number.isFinite(item.total) ? item.total : "Not confirmed"];
+      })
+    : exportData.spreadsheetRows;
+  spreadsheetRows.forEach((line) => {
+    const section = presentation === "external" ? null : (line[1] || "Unassigned");
+    if (section && section !== priorSection) {
       rows.push(["", section]);
       sectionRows.add(rows.length);
       priorSection = section;
     }
     rows.push(line);
     const rowNumber = rows.length;
-    statusStyleByRow.set(rowNumber, line[6] === "complete" ? 9
+    if (presentation === "internal") statusStyleByRow.set(rowNumber, line[6] === "complete" ? 9
       : line[6] === "provisional" ? 10
         : line[6] === "invalid" ? 12
           : 11);
   });
   rows.push([]);
-  const summaryRow = rows.length + 1;
-  rows.push([exportData.summaryLabel, "", "", "", "", "", "", "", exportData.summaryAmount ?? exportData.summaryValue]);
+  const summaryRows = new Set();
+  rows.push(presentation === "external" ? ["Financial summary"] : ["", "", "Financial summary"]);
+  const financialLines = presentation === "internal"
+    ? [
+        ["Total material cost", financial.materialCost],
+        ["Total labour cost", financial.labourCost],
+        ["Total other cost", financial.otherCost],
+        ["Total margin", financial.margin],
+        ["Total manual-rate amount (before margin)", financial.manualRateAmount],
+        ["Total excluding VAT", financial.excludingVat],
+        [`Total VAT (${financial.vatRatePercent}%)`, financial.vatConfigured ? { amount: financial.vatAmount, status: financial.excludingVat.status } : null],
+        ["Total including VAT", financial.includingVat],
+      ]
+    : [
+        ["Total excluding VAT", financial.excludingVat],
+        [`Total VAT (${financial.vatRatePercent}%)`, financial.vatConfigured ? { amount: financial.vatAmount, status: financial.excludingVat.status } : null],
+        ["Total including VAT", financial.includingVat],
+      ];
+  financialLines.forEach(([label, result]) => {
+    const provisional = result?.status === "partial" ? " (partial / provisional)" : result?.status === "provisional" ? " (provisional)" : "";
+    const value = result && Number.isFinite(result.amount)
+      ? result.amount
+      : label === "Total including VAT" && !financial.vatConfigured
+        ? "Not calculated — VAT not configured"
+        : "Not available";
+    const row = presentation === "external"
+      ? [label + provisional, value]
+      : ["", "", label + provisional, "", "", "", "", "", value];
+    rows.push(row);
+    summaryRows.add(rows.length);
+  });
+  if (presentation === "internal") {
+    const legacySummaryValue = exportData.summaryAmount ?? exportData.summaryValue;
+    rows.push(["", "", exportData.summaryLabel, "", "", "", "", "", legacySummaryValue]);
+    summaryRows.add(rows.length);
+  }
   const outstanding = exportData.outstandingItems || [];
-  if (outstanding.length) {
+  if (presentation === "internal" && outstanding.length) {
     rows.push([]);
     rows.push(["Outstanding items"]);
     rows.push(["Row", "Item", "Status"]);
     outstanding.forEach((entry) => rows.push([entry.index + 1, entry.name, entry.classification]));
   }
-  if (Array.isArray(snapshot.projectInformationConflicts) && snapshot.projectInformationConflicts.length > 0) {
+  if (presentation === "internal" && Array.isArray(snapshot.projectInformationConflicts) && snapshot.projectInformationConflicts.length > 0) {
     rows.push([]);
     rows.push(["Unresolved project information conflicts"]);
     rows.push(["Field", "Disputed values and source references"]);
@@ -160,35 +222,41 @@ export function buildProfessionalBoqWorkbook(snapshot = {}) {
     ]));
   }
   const worksheet = XLSX.utils.aoa_to_sheet(rows);
-  worksheet["!cols"] = [
+  worksheet["!cols"] = presentation === "external" ? [
+    { wch: 6 }, { wch: 52 }, { wch: 14 }, { wch: 12 }, { wch: 20 }, { wch: 20 },
+  ] : [
     { wch: 6 }, { wch: 25 }, { wch: 52 }, { wch: 14 }, { wch: 12 },
     { wch: 48 }, { wch: 21 }, { wch: 18 }, { wch: 20 },
   ];
   worksheet["!rows"] = rows.map((_, index) => index === 0
     ? { hpt: 32 }
-    : index === 8
+    : index === 4
       ? { hpt: 34 }
       : { hpt: 30 });
-  worksheet["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 8 } }];
+  worksheet["!merges"] = projectTitleMerges;
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "BOQ");
   const raw = XLSX.write(workbook, { bookType: "xlsx", type: "array", cellStyles: true });
   const archive = unzipSync(new Uint8Array(raw));
   archive["xl/styles.xml"] = strToU8(professionalStyles(currency));
   const styleByCell = {};
-  for (let row = 10; row <= 9 + exportData.spreadsheetRows.length + sectionRows.size; row += 1) {
-    styleByCell[`D${row}`] = 7;
-    styleByCell[`H${row}`] = 8;
-    styleByCell[`I${row}`] = 8;
+  for (let row = 6; row <= 5 + spreadsheetRows.length + sectionRows.size; row += 1) {
+    styleByCell[`${presentation === "external" ? "C" : "D"}${row}`] = 7;
+    styleByCell[`${presentation === "external" ? "E" : "H"}${row}`] = 8;
+    styleByCell[`${presentation === "external" ? "F" : "I"}${row}`] = 8;
   }
   statusStyleByRow.forEach((style, row) => { styleByCell[`G${row}`] = style; });
-  styleByCell[`I${summaryRow}`] = 14;
+  summaryRows.forEach((row) => {
+    styleByCell[`${presentation === "external" ? "A" : "C"}${row}`] = 13;
+    styleByCell[`${presentation === "external" ? "B" : "I"}${row}`] = 14;
+  });
   archive["xl/worksheets/sheet1.xml"] = strToU8(styleWorksheetXml(
     strFromU8(archive["xl/worksheets/sheet1.xml"]),
     styleByCell,
     sectionRows,
-    9,
-    summaryRow
+    5,
+    summaryRows,
+    presentation
   ));
   archive["xl/workbook.xml"] = strToU8(addPrintTitles(strFromU8(archive["xl/workbook.xml"])));
   return zipSync(archive, { level: 6 });

@@ -38,7 +38,7 @@ test("validates and forwards only an authenticated application request", async (
   const handler = createIntelligencePostHandler({
     verifyToken: async (token) => token === "valid-token" ? { uid: "user-1" } : null,
     getApiKey: () => "secret",
-    getModel: () => "gpt-test-model",
+    getModel: () => "gemini-test-model",
     generate: async (args) => {
       called.push(args);
       return { message: "Prepared response", followUp: null, usedEvidenceIds: ["local-response"] };
@@ -50,7 +50,7 @@ test("validates and forwards only an authenticated application request", async (
   assert.deepEqual(payload.assistantResponse, { message: "Prepared response", followUp: null, usedEvidenceIds: ["local-response"] });
   assert.equal(called.length, 1);
   assert.equal(called[0].apiKey, "secret");
-  assert.equal(called[0].model, "gpt-test-model");
+  assert.equal(called[0].model, "gemini-test-model");
   assert.equal(JSON.stringify(payload).includes("secret"), false);
 });
 

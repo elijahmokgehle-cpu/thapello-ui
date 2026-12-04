@@ -40,8 +40,14 @@ const ExportControls = forwardRef(function ExportControls(
 ) {
   const [pendingExport, setPendingExport] = useState(null);
   const [exportError, setExportError] = useState("");
+  const [presentationFormat, setPresentationFormat] = useState("pdf");
+  const [scope, setScope] = useState("visible");
+  const [scopeItems, setScopeItems] = useState([]);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [scopedContext, setScopedContext] = useState(null);
   const dialogRef = useRef(null);
   const pdfPresentationDialogRef = useRef(null);
+  const scopeDialogRef = useRef(null);
   const pendingExportRef = useRef(null);
   const downloadStartedRef = useRef(false);
   const closingForDownloadRef = useRef(false);
@@ -169,16 +175,41 @@ const ExportControls = forwardRef(function ExportControls(
     }
   };
 
-  const requestPdfPresentation = (presentation) => {
+  const requestPresentationExport = (presentation) => {
     pdfPresentationDialogRef.current?.close();
-    const requestContext = getExportRequestContext?.() ?? null;
-    requestExport("pdf", null, {
+    const requestContext = scopedContext;
+    requestExport(presentationFormat, null, {
       ...(requestContext || {}),
-      pdfPresentation: presentation,
-      documentTitle: presentation === "internal"
-        ? "Internal Release BOQ PDF"
-        : "External Submission BOQ PDF",
+      ...(presentationFormat === "pdf"
+        ? { pdfPresentation: presentation }
+        : { excelPresentation: presentation }),
+      documentTitle: `${presentation === "internal" ? "Internal Release" : "External Submission"} BOQ ${presentationFormat === "pdf" ? "PDF" : "Excel"}`,
     });
+  };
+
+  const beginScopedExport = (format) => {
+    setPresentationFormat(format);
+    setScope("visible");
+    setExportError("");
+    const snapshot = getExportRequestContext?.("all") ?? null;
+    if (!snapshot) {
+      setExportError("BOQ export data is unavailable.");
+      return;
+    }
+    setScopeItems(snapshot.items || []);
+    setSelectedIds((snapshot.items || []).filter((item) => !item.hidden).map((item, index) => `index:${index}`));
+    scopeDialogRef.current?.showModal();
+  };
+
+  const continueToPresentation = () => {
+    try {
+      const context = getExportRequestContext?.(scope, selectedIds) ?? null;
+      setScopedContext(context);
+      scopeDialogRef.current?.close();
+      pdfPresentationDialogRef.current?.showModal();
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "Unable to prepare this BOQ selection.");
+    }
   };
 
   return (
@@ -188,11 +219,11 @@ const ExportControls = forwardRef(function ExportControls(
         <div>
           <button
             className="button-secondary"
-            onClick={() => pdfPresentationDialogRef.current?.showModal()}
+            onClick={() => beginScopedExport("pdf")}
           >
             Export PDF
           </button>
-          <button className="button-secondary" onClick={() => requestExport("excel")}>Export Excel</button>
+          <button className="button-secondary" onClick={() => beginScopedExport("excel")}>Export Excel</button>
           {canExportProjectBrief && (
             <button
               className="button-secondary"
@@ -207,28 +238,42 @@ const ExportControls = forwardRef(function ExportControls(
           )}
         </div>
       </section>
+      <dialog className="pdf-presentation-dialog" ref={scopeDialogRef} aria-labelledby="boq-export-scope-title">
+        <div className="pdf-presentation-dialog__content">
+          <div className="acknowledgement-dialog__eyebrow">BOQ {presentationFormat === "pdf" ? "PDF" : "Excel"} scope</div>
+          <h2 id="boq-export-scope-title">Choose items to export</h2>
+          <fieldset className="boq-export-scopes">
+            {[["visible", "All visible / active items"], ["selected", "Selected line items only"], ["hidden", "Hidden items only"], ["all", "All items, including hidden items"]].map(([value, label]) => <label key={value}><input type="radio" name="boq-export-scope" checked={scope === value} onChange={() => setScope(value)} />{label}</label>)}
+          </fieldset>
+          {scope === "selected" && <fieldset className="boq-export-item-selection"><legend>Select BOQ lines</legend>{scopeItems.map((item, index) => { const itemKey = `index:${index}`; return <label key={item.id || itemKey}><input type="checkbox" checked={selectedIds.includes(itemKey)} onChange={(event) => setSelectedIds((current) => event.target.checked ? [...new Set([...current, itemKey])] : current.filter((id) => id !== itemKey))} />{item.name || `Item ${index + 1}`}{item.hidden ? " · Hidden" : ""}</label>; })}</fieldset>}
+          <div className="pdf-presentation-dialog__footer">
+            <button type="button" className="button-primary" onClick={continueToPresentation}>Continue</button>
+            <button type="button" className="button-secondary" onClick={() => scopeDialogRef.current?.close()}>Cancel</button>
+          </div>
+        </div>
+      </dialog>
       <dialog
         className="pdf-presentation-dialog"
         ref={pdfPresentationDialogRef}
         aria-labelledby="pdf-presentation-title"
       >
         <div className="pdf-presentation-dialog__content">
-          <div className="acknowledgement-dialog__eyebrow">BOQ PDF format</div>
-          <h2 id="pdf-presentation-title">Choose a PDF presentation</h2>
-          <p>Select a format for the current project and BOQ version.</p>
+          <div className="acknowledgement-dialog__eyebrow">BOQ {presentationFormat === "pdf" ? "PDF" : "Excel"} format</div>
+          <h2 id="pdf-presentation-title">Choose a {presentationFormat === "pdf" ? "PDF" : "Excel"} presentation</h2>
+          <p>Scope: {scopedContext?.version?.exportLabel || scopedContext?.exportScopeLabel}. Select a release mode for this item set.</p>
           <div className="pdf-presentation-options">
             <article>
               <h3>Internal Release</h3>
               <p>Detailed internal company document with available pricing build-ups and calculations.</p>
-              <button className="button-primary" type="button" onClick={() => requestPdfPresentation("internal")}>
-                Prepare Internal Release
+              <button className="button-primary" type="button" onClick={() => requestPresentationExport("internal")}>
+                Prepare Internal Release {presentationFormat === "pdf" ? "PDF" : "Excel"}
               </button>
             </article>
             <article>
               <h3>External Submission</h3>
               <p>Clean BOQ for clients, contractors, or tenders without internal cost build-ups.</p>
-              <button className="button-primary" type="button" onClick={() => requestPdfPresentation("external")}>
-                Prepare External Submission
+              <button className="button-primary" type="button" onClick={() => requestPresentationExport("external")}>
+                Prepare External Submission {presentationFormat === "pdf" ? "PDF" : "Excel"}
               </button>
             </article>
           </div>

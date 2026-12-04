@@ -154,6 +154,16 @@ test("BOQ follow-ups retain the task objective and use the latest message as the
   );
 });
 
+test("BOQ preparation starts collaboratively without requiring drawings", () => {
+  const response = submitConversationRequest({
+    text: "Please help me prepare a BOQ.",
+  }).conversationResponse.message;
+
+  assert.match(response, /Absolutely, I can work through the BOQ with you/i);
+  assert.match(response, /step by step/i);
+  assert.doesNotMatch(response, /provide .*drawings/i);
+});
+
 test("project facts are retained as user-provided and not independently verified", () => {
   const result = submitConversationRequest({
     text: "Help me prepare a BOQ for a residential house in Johannesburg, about 280 square metres.",

@@ -296,6 +296,9 @@ export function deriveConstructionRelevanceSignals({
   if (/\b(residential|commercial|house|home|building|garage)\b/i.test(projectText)) {
     signals.add("building-project");
   }
+  if (/\b(?:from|using|based on|measure(?:ment)? from)\b.{0,40}\b(?:architectural )?(?:drawings?|plans?)\b/i.test(requestText)) {
+    signals.add("drawing-based-preparation-requested");
+  }
   if (
     /\b(structural|concrete|foundation|frame|load[- ]bearing)\b/i.test(combinedText) ||
     (Array.isArray(informationRecords) ? informationRecords : []).some(

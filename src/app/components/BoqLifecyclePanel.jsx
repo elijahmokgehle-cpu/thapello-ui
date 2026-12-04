@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import { compareBoqVersions } from "../lib/boq/boqLifecycle";
 
 function formatTime(value) {
@@ -35,7 +34,6 @@ function findingLabel(finding) {
 export default function BoqLifecyclePanel({
   workflow,
   items,
-  sections,
   currency = "R",
   review,
   unresolvedProjectConflicts,
@@ -48,13 +46,11 @@ export default function BoqLifecyclePanel({
   onIssue,
   onReturnToDraft,
   onCreateRevision,
-  onAddSection,
   isSaving,
   projectSaved,
   canEdit,
   feedback,
 }) {
-  const [newSectionLabel, setNewSectionLabel] = useState("");
   const currentVersion = workflow?.currentVersion || null;
   const issuedVersions = workflow?.issuedVersions || [];
   const versions = [...issuedVersions].sort((a, b) => b.number - a.number);
@@ -75,14 +71,6 @@ export default function BoqLifecyclePanel({
   const canRunLifecycleAction =
     Boolean(projectSaved) && !isSaving && !isHistoricalView;
   const status = currentVersion?.status || "not-started";
-
-  const submitSection = (event) => {
-    event.preventDefault();
-    const label = newSectionLabel.trim();
-    if (!label) return;
-    onAddSection(label);
-    setNewSectionLabel("");
-  };
 
   return (
     <section className="boq-lifecycle-panel" aria-labelledby="boq-lifecycle-title">
@@ -110,6 +98,16 @@ export default function BoqLifecyclePanel({
             <span>Current version</span>
             <strong>{currentVersion ? versionLabel(currentVersion) : "Not started"}</strong>
           </div>
+          <details className="boq-lifecycle-meta">
+            <summary>Lifecycle timestamps and actors</summary>
+            <dl>
+              <div><dt>Created</dt><dd>{formatTime(currentVersion?.createdAt)} · {actorLabel(currentVersion?.createdBy)}</dd></div>
+              <div><dt>Submitted</dt><dd>{formatTime(currentVersion?.submittedAt)} · {actorLabel(currentVersion?.submittedBy)}</dd></div>
+              <div><dt>Reviewed</dt><dd>{formatTime(currentVersion?.reviewedAt)} · {actorLabel(currentVersion?.reviewedBy)}</dd></div>
+              <div><dt>Approved</dt><dd>{formatTime(currentVersion?.approvedAt)} · {actorLabel(currentVersion?.approvedBy)}</dd></div>
+              <div><dt>Issued</dt><dd>{formatTime(currentVersion?.issuedAt)} · {actorLabel(currentVersion?.issuedBy)}</dd></div>
+            </dl>
+          </details>
           {versions.length > 0 && (
             <label>
               Inspect version
@@ -264,41 +262,16 @@ export default function BoqLifecyclePanel({
         )}
       </div>
 
-      {canEdit && workflow && (
-        <form className="boq-section-form" onSubmit={submitSection}>
-          <label>
-            Add section
-            <input
-              value={newSectionLabel}
-              onChange={(event) => setNewSectionLabel(event.target.value)}
-              maxLength={100}
-              placeholder="e.g. External works"
-            />
-          </label>
-          <button
-            type="submit"
-            className="button-secondary"
-            disabled={!newSectionLabel.trim()}
-          >
-            Add section
-          </button>
-        </form>
-      )}
-
       {feedback && (
         <p className="boq-lifecycle-feedback" role="status">
           {feedback}
         </p>
       )}
 
-      <div className="boq-review-summary">
+      <details className="boq-review-summary">
+        <summary>Review findings · {review.findings.length}</summary>
         <div>
           <h3>Review findings</h3>
-          <span>
-            {review.findings.length === 0
-              ? "No current findings"
-              : `${review.findings.length} finding${review.findings.length === 1 ? "" : "s"}`}
-          </span>
         </div>
         {review.findings.length > 0 ? (
           <ul>
@@ -317,7 +290,7 @@ export default function BoqLifecyclePanel({
             verified by this review action.
           </p>
         )}
-      </div>
+      </details>
 
       {review.sectionTotals.length > 0 && (
         <div className="boq-section-totals">
@@ -411,9 +384,6 @@ export default function BoqLifecyclePanel({
         delegated authority. Approval does not verify sources or rates. Version
         history is stored with project data and is not tamper-proof audit evidence.
       </p>
-      {sections.length === 0 && workflow && (
-        <p className="boq-workflow-notice">No BOQ sections are registered yet.</p>
-      )}
     </section>
   );
 }

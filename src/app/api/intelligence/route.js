@@ -1,5 +1,5 @@
 import { verifyFirebaseIdToken } from "../../lib/research/firebaseIdToken.js";
-import { generateOpenAIResponse } from "../../lib/intelligence/openaiResponseService.js";
+import { generateGeminiResponse } from "../../lib/intelligence/geminiResponseService.js";
 
 export const runtime = "nodejs";
 
@@ -10,9 +10,9 @@ const json = (body, status = 200) => Response.json(body, {
 
 export function createIntelligencePostHandler({
   verifyToken = verifyFirebaseIdToken,
-  generate = generateOpenAIResponse,
-  getApiKey = () => process.env.OPENAI_API_KEY,
-  getModel = () => process.env.OPENAI_MODEL,
+  generate = generateGeminiResponse,
+  getApiKey = () => process.env.GEMINI_API_KEY,
+  getModel = () => process.env.GEMINI_MODEL,
 } = {}) {
   return async function POST(request) {
     const token = (request.headers.get("authorization") || "").match(/^Bearer\s+(.+)$/i)?.[1];

@@ -1,0 +1,128 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isNumberOrNull(value) {
+      return value == null || value is number;
+    }
+
+    function requiredProjectFields(data) {
+      return data.keys().hasAll([
+        'projectName',
+        'userId',
+        'timestamp',
+        'projectSchemaVersion',
+        'boq',
+        'confirmedGrandTotal',
+        'grandTotal'
+      ]);
+    }
+
+    function knownProjectFields(data) {
+      return data.keys().hasOnly([
+        'projectName',
+        'area',
+        'location',
+        'currency',
+        'projectType',
+        'buildingCategory',
+        'constructionMethod',
+        'qualityLevel',
+        'selectedBoqStructureId',
+        'scopeDescription',
+        'scopeProvenance',
+        'intelligenceAnalysis',
+        'boq',
+        'boqWorkflow',
+        'userId',
+        'timestamp',
+        'projectSchemaVersion',
+        'confirmedGrandTotal',
+        'grandTotal',
+        'structureId',
+        'boqStructureId'
+      ]);
+    }
+
+    function validProject(data) {
+      return requiredProjectFields(data) &&
+        data.projectName is string &&
+        data.projectName.size() > 0 &&
+        data.userId is string &&
+        data.userId.size() > 0 &&
+        data.userId.size() <= 128 &&
+        data.timestamp is timestamp &&
+        data.projectSchemaVersion is int &&
+        data.projectSchemaVersion == 2 &&
+        data.boq is list &&
+        isNumberOrNull(data.confirmedGrandTotal) &&
+        isNumberOrNull(data.grandTotal) &&
+        data.confirmedGrandTotal == data.grandTotal &&
+        (!('area' in data) || data.area is string || data.area is number) &&
+        (!('location' in data) || data.location is string) &&
+        (!('currency' in data) || data.currency is string) &&
+        (!('projectType' in data) || data.projectType is string) &&
+        (!('buildingCategory' in data) || data.buildingCategory is string) &&
+        (!('constructionMethod' in data) || data.constructionMethod is string) &&
+        (!('qualityLevel' in data) || data.qualityLevel is string) &&
+        (!('selectedBoqStructureId' in data) || data.selectedBoqStructureId is string) &&
+        (!('scopeDescription' in data) || data.scopeDescription is string) &&
+        (!('scopeProvenance' in data) || data.scopeProvenance == null || data.scopeProvenance is map) &&
+        (!('intelligenceAnalysis' in data) || data.intelligenceAnalysis is map) &&
+        (!('boqWorkflow' in data) || data.boqWorkflow is map) &&
+        (!('structureId' in data) || data.structureId is string) &&
+        (!('boqStructureId' in data) || data.boqStructureId is string);
+    }
+
+    function editableProjectFields() {
+      return [
+        'projectName',
+        'area',
+        'location',
+        'currency',
+        'projectType',
+        'buildingCategory',
+        'constructionMethod',
+        'qualityLevel',
+        'selectedBoqStructureId',
+        'scopeDescription',
+        'scopeProvenance',
+        'intelligenceAnalysis',
+        'boq',
+        'boqWorkflow',
+        'timestamp',
+        'projectSchemaVersion',
+        'confirmedGrandTotal',
+        'grandTotal'
+      ];
+    }
+
+    match /projects/{projectId} {
+      allow create: if signedIn() &&
+        knownProjectFields(request.resource.data) &&
+        validProject(request.resource.data) &&
+        request.resource.data.userId == request.auth.uid;
+
+      allow get, list: if signedIn() &&
+        resource.data.userId == request.auth.uid;
+
+      allow update: if signedIn() &&
+        resource.data.userId == request.auth.uid &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(editableProjectFields()) &&
+        validProject(request.resource.data);
+
+      allow delete: if signedIn() &&
+        resource.data.userId == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

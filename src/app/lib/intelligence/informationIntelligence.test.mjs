@@ -119,13 +119,13 @@ test("conditional requirements stay unforced unless a relevance signal or suppli
   const missingDrawings = withSignal.requirements.find(
     ({ field }) => field === "architecturalDrawings"
   );
-  assert.equal(missingDrawings.status, "missing");
+  assert.equal(missingDrawings.status, "conditional-not-assessed");
   assert.equal(missingDrawings.importance, "conditional");
   assert.equal(
     withSignal.questions.some(
       ({ fieldId }) => fieldId === "architecturalDrawings"
     ),
-    true
+    false
   );
 });
 
@@ -447,7 +447,7 @@ test("three-bedroom residential example identifies conditional design and scope 
     taskId: "boq-preparation",
     projectId: "hypothetical-residential-example",
     projectInformation: scenario,
-    relevanceSignals: ["building-project", "structural-scope"],
+    relevanceSignals: ["building-project", "structural-scope", "drawing-based-preparation-requested"],
   });
 
   assert.equal(assessment.status, "qualified-assessment");

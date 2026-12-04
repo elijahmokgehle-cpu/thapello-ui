@@ -61,10 +61,10 @@ const TASK_REQUIREMENTS = [
         id: "architectural-drawings",
         field: "architecturalDrawings",
         label: "Current architectural drawings and revisions",
-        why: "Can define building layout, elements, dimensions, and scope boundaries for drawing-based preparation.",
+        why: "Can define building layout, elements, dimensions, and scope boundaries when the user specifically requests drawing-based preparation.",
         sourceCategory: "project-document",
         importance: "conditional",
-        trigger: "building-project",
+        trigger: "drawing-based-preparation-requested",
       },
       {
         id: "structural-information",

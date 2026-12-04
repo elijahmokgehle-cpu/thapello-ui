@@ -63,7 +63,7 @@ test("professional workbook contains project metadata, sections, values, totals 
   assert.ok(flat.includes("Not available"));
 });
 
-test("xlsx archive carries explicit styles, widths, wrapped descriptions, freeze panes and print settings", () => {
+test("xlsx archive carries explicit styles, widths, wrapped descriptions, four-row freeze panes and print settings", () => {
   const bytes = buildProfessionalBoqWorkbook(snapshot());
   const archive = unzipSync(bytes);
   const styles = strFromU8(archive["xl/styles.xml"]);
@@ -71,11 +71,41 @@ test("xlsx archive carries explicit styles, widths, wrapped descriptions, freeze
   const workbook = strFromU8(archive["xl/workbook.xml"]);
   assert.match(styles, /cellXfs count="15"/);
   assert.match(styles, /formatCode="&quot;R&quot; #,##0\.00/);
-  assert.match(worksheet, /<pane ySplit="9" topLeftCell="A10"/);
+  assert.match(worksheet, /<pane ySplit="4" topLeftCell="A5"/);
   assert.match(worksheet, /orientation="landscape"/);
   assert.match(worksheet, /fitToWidth="1"/);
   assert.match(workbook, /_xlnm\.Print_Titles/);
   assert.match(worksheet, /<mergeCell ref="A1:I1"/);
+  assert.match(workbook, /BOQ'!\$1:\$5/);
   assert.match(worksheet, /<c r="D\d+"[^>]*s="7"/);
   assert.match(worksheet, /<c r="H\d+"[^>]*s="8"/);
+});
+
+test("internal workbook includes the shared financial summary and 15 percent VAT", () => {
+  const workbook = XLSX.read(buildProfessionalBoqWorkbook(snapshot()), { type: "array" });
+  const values = XLSX.utils.sheet_to_json(workbook.Sheets.BOQ, { header: 1, raw: true, defval: "" });
+  const flat = values.flat().map(String);
+  assert.ok(flat.includes("Total material cost"));
+  assert.ok(flat.includes("Total labour cost"));
+  assert.ok(flat.includes("Total other cost"));
+  assert.ok(flat.includes("Total excluding VAT (partial / provisional)"));
+  assert.ok(flat.includes("Total VAT (15%) (partial / provisional)"));
+  assert.ok(flat.includes("Total including VAT (partial / provisional)"));
+  assert.ok(values.flat().includes(3241.5625));
+});
+
+test("external workbook presents a client BOQ without internal build-ups", () => {
+  const bytes = buildProfessionalBoqWorkbook(snapshot(), { presentation: "external" });
+  const workbook = XLSX.read(bytes, { type: "array" });
+  const values = XLSX.utils.sheet_to_json(workbook.Sheets.BOQ, { header: 1, raw: true, defval: "" });
+  const flat = values.flat().map(String);
+  const archive = unzipSync(bytes);
+  const worksheet = strFromU8(archive["xl/worksheets/sheet1.xml"]);
+  assert.deepEqual(values[4], ["No.", "Item description", "Quantity", "Unit", "Final unit rate", "Line amount"]);
+  assert.ok(flat.includes("Total excluding VAT (partial / provisional)"));
+  assert.ok(flat.includes("Total VAT (15%) (partial / provisional)"));
+  assert.equal(flat.some((value) => value === "Total material cost"), false);
+  assert.equal(flat.some((value) => value === "Outstanding items"), false);
+  assert.match(worksheet, /<pane ySplit="4" topLeftCell="A5"/);
+  assert.doesNotMatch(worksheet, /<mergeCell ref="A1:I1"/);
 });

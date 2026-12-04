@@ -24,6 +24,7 @@ const EDITABLE_VERSION_FIELDS = [
   "otherCost",
   "componentApplicability",
   "marginPercent",
+  "hidden",
 ];
 
 function defaultIdFactory() {

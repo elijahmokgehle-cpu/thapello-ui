@@ -2,7 +2,7 @@
 
 import { buildSavedProjectSummary } from "../lib/boq/buildSavedProjectSummary";
 
-export default function SavedProjectsList({ projects, openProject }) {
+export default function SavedProjectsList({ projects, openProject, activeProjectId = null }) {
   return (
     <div className="saved-projects-list">
       {projects.length === 0 ? (
@@ -16,7 +16,7 @@ export default function SavedProjectsList({ projects, openProject }) {
           {projects.map((project) => {
             const summary = buildSavedProjectSummary(project);
             return (
-              <article className="saved-project-card" key={project.id}>
+              <article className={`saved-project-card${project.id === activeProjectId ? " saved-project-card--active" : ""}`} key={project.id}>
                 <h3>{project.projectName}</h3>
                 <div className="saved-project-card__meta"><span>{project.area || "Area not set"}</span><span>{project.location || "Location not set"}</span></div>
                 <div className="saved-project-card__footer">

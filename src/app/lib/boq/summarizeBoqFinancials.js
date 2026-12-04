@@ -1,143 +1,119 @@
 import { calculateBoqTotals } from "./calculateBoqTotals.js";
 
 function numberValue(value) {
-  if (typeof value === "number") {
-    return Number.isFinite(value) && value >= 0 ? value : null;
-  }
+  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : null;
   if (typeof value !== "string" || value.trim() === "") return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-function addFinite(total, value) {
-  const next = total + value;
-  return Number.isFinite(next) ? next : null;
+function sumKnown(entries, unresolved = false) {
+  if (entries.length === 0) return null;
+  const amount = entries.reduce((sum, value) => sum + value, 0);
+  if (!Number.isFinite(amount)) return { amount: null, status: "unavailable", calculatedCount: entries.length };
+  return {
+    amount,
+    status: unresolved ? "partial" : "complete",
+    calculatedCount: entries.length,
+  };
 }
 
-function lineAmount(item) {
-  if (item.pricingStatus === "invalid") return null;
-  if (Number.isFinite(item.total)) return item.total;
-  if (Number.isFinite(item.provisionalTotal)) return item.provisionalTotal;
-  return null;
-}
-
-function statusFor(items) {
-  return items.every(({ pricingStatus }) => pricingStatus === "complete")
-    ? "complete"
-    : "provisional";
-}
-
-function sumComponent(items, field) {
-  if (items.length === 0 || items.some((item) => item.pricingBasis !== "components")) {
-    return null;
-  }
-
-  let total = 0;
+function categoryTotal(items, field) {
+  const amounts = [];
+  let unresolved = false;
   for (const item of items) {
-    if (item.pricingStatus === "invalid") return null;
-    const quantity = numberValue(item.qty);
+    if (item.pricingBasis !== "components") {
+      if (item.pricingBasis === "unresolved" || !item.pricingBasis) unresolved = true;
+      continue;
+    }
+    if (item.pricingStatus !== "complete") unresolved = true;
+    if (item.pricingStatus === "invalid") { unresolved = true; continue; }
     const applicability = item.componentApplicability?.[field];
-    if (quantity === null || !["applicable", "not_applicable"].includes(applicability)) {
-      return null;
+    if (applicability === "not_applicable") { amounts.push(0); continue; }
+    const qty = numberValue(item.qty);
+    const rate = numberValue(item[field]);
+    if (applicability !== "applicable" || qty === null || rate === null) {
+      unresolved = true;
+      continue;
     }
-    const unitRate = applicability === "not_applicable"
-      ? 0
-      : numberValue(item[field]);
-    if (unitRate === null) return null;
-    const lineCost = quantity * unitRate;
-    if (!Number.isFinite(lineCost)) return null;
-    const next = addFinite(total, lineCost);
-    if (next === null) return null;
-    total = next;
+    amounts.push(qty * rate);
   }
-
-  return { amount: total, status: statusFor(items) };
+  return sumKnown(amounts, unresolved);
 }
 
-function sumMargin(items) {
-  if (items.length === 0) return null;
-  let total = 0;
+function marginTotal(items) {
+  const amounts = [];
+  let unresolved = false;
   for (const item of items) {
-    if (item.pricingStatus === "invalid") return null;
-    const quantity = numberValue(item.qty);
-    if (quantity === null || !Number.isFinite(item.marginAmount)) return null;
-    const lineMargin = quantity * item.marginAmount;
-    if (!Number.isFinite(lineMargin)) return null;
-    const next = addFinite(total, lineMargin);
-    if (next === null) return null;
-    total = next;
+    if (item.pricingStatus !== "complete") unresolved = true;
+    if (item.pricingStatus === "invalid") { unresolved = true; continue; }
+    const qty = numberValue(item.qty);
+    if (qty === null || !Number.isFinite(item.marginAmount)) { unresolved = true; continue; }
+    amounts.push(qty * item.marginAmount);
   }
-  return { amount: total, status: statusFor(items) };
+  return sumKnown(amounts, unresolved);
 }
 
-function sumManualRates(items) {
+function manualTotal(items) {
   const manualItems = items.filter(({ pricingBasis }) => pricingBasis === "manual");
-  if (manualItems.length === 0) return null;
-  let total = 0;
+  if (!manualItems.length) return null;
+  const amounts = [];
+  let unresolved = false;
   for (const item of manualItems) {
-    const quantity = numberValue(item.qty);
-    if (quantity === null || !Number.isFinite(item.baseRate)) {
-      return { amount: null, status: "unavailable" };
+    if (item.pricingStatus !== "complete") unresolved = true;
+    const qty = numberValue(item.qty);
+    if (item.pricingStatus === "invalid" || qty === null || !Number.isFinite(item.baseRate)) {
+      unresolved = true;
+      continue;
     }
-    const manualAmount = quantity * item.baseRate;
-    if (!Number.isFinite(manualAmount)) {
-      return { amount: null, status: "unavailable" };
-    }
-    const next = addFinite(total, manualAmount);
-    if (next === null) return { amount: null, status: "unavailable" };
-    total = next;
+    amounts.push(qty * item.baseRate);
   }
-  return { amount: total, status: statusFor(manualItems) };
+  return sumKnown(amounts, unresolved);
 }
 
 function validVatRate(value) {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100
-    ? value
-    : null;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
 }
 
-export function summarizeBoqFinancials(items = [], { vatRatePercent = null } = {}) {
+export const DEFAULT_VAT_RATE_PERCENT = 15;
+
+export function summarizeBoqFinancials(items = [], { vatRatePercent = DEFAULT_VAT_RATE_PERCENT } = {}) {
   const totals = calculateBoqTotals(items);
   const calculatedItems = totals.items;
-  const hasKnownLineAmount = calculatedItems.some((item) => lineAmount(item) !== null);
-  const totalStatus = !hasKnownLineAmount
+  const counts = calculatedItems.reduce((result, item) => {
+    result[item.pricingStatus] = (result[item.pricingStatus] || 0) + 1;
+    return result;
+  }, { complete: 0, provisional: 0, incomplete: 0, invalid: 0 });
+  const hasUnresolved = calculatedItems.some((item) => item.pricingStatus !== "complete");
+  const totalStatus = !calculatedItems.some((item) => Number.isFinite(item.total) || Number.isFinite(item.provisionalTotal))
     ? "unavailable"
-    : totals.classification === "complete"
-    ? "complete"
-    : totals.classification === "invalid" || totals.knownSubtotal === null
-      ? "unavailable"
-      : "provisional";
-  const excludingVat = totalStatus === "unavailable"
+    : hasUnresolved ? "partial" : "complete";
+  const excludingVat = totalStatus === "unavailable" || totals.knownSubtotal === null
     ? { amount: null, status: "unavailable" }
     : { amount: totals.knownSubtotal, status: totalStatus };
   const vatRate = validVatRate(vatRatePercent);
   const vatAmount = vatRate === null || excludingVat.amount === null
     ? null
     : excludingVat.amount * (vatRate / 100);
-  const includingVat = vatAmount === null
-    ? { amount: null, status: "unavailable" }
-    : {
-        amount: excludingVat.amount + vatAmount,
-        status: excludingVat.status,
-      };
+  const includingVatAmount = vatAmount === null ? null : excludingVat.amount + vatAmount;
 
   return {
-    materialCost: sumComponent(calculatedItems, "materialRate"),
-    labourCost: sumComponent(calculatedItems, "labourRate"),
-    otherCost: sumComponent(calculatedItems, "otherCost"),
-    margin: sumMargin(calculatedItems),
-    manualRateAmount: sumManualRates(calculatedItems),
+    materialCost: categoryTotal(calculatedItems, "materialRate"),
+    labourCost: categoryTotal(calculatedItems, "labourRate"),
+    otherCost: categoryTotal(calculatedItems, "otherCost"),
+    margin: marginTotal(calculatedItems),
+    manualRateAmount: manualTotal(calculatedItems),
+    manualRateItemCount: calculatedItems.filter(({ pricingBasis }) => pricingBasis === "manual").length,
     excludingVat,
     vatRatePercent: vatRate,
-    vatAmount: vatAmount === null || !Number.isFinite(vatAmount)
-      ? null
-      : vatAmount,
-    includingVat: includingVat.amount !== null && Number.isFinite(includingVat.amount)
-      ? includingVat
+    vatAmount: Number.isFinite(vatAmount) ? vatAmount : null,
+    includingVat: Number.isFinite(includingVatAmount)
+      ? { amount: includingVatAmount, status: totalStatus }
       : { amount: null, status: "unavailable" },
     vatConfigured: vatRate !== null,
     arithmeticValid: totals.arithmeticValid,
     classification: totals.classification,
+    counts,
     outstandingItems: totals.outstandingItems,
   };
 }

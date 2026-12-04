@@ -9,9 +9,28 @@ const makeRequest = (body, authorization = "Bearer valid-test-token") => new Req
 });
 
 test("requires a verified Firebase bearer token", async () => {
-  const handler = createResearchPostHandler({ verifyToken: async () => null, getApiKey: () => "key" });
+  let searched = false;
+  const handler = createResearchPostHandler({
+    verifyToken: async () => null,
+    getApiKey: () => "key",
+    search: async () => { searched = true; return []; },
+  });
   const response = await handler(makeRequest({ query: "cement" }));
   assert.equal(response.status, 401);
+  assert.equal(searched, false);
+});
+
+test("rejects oversized request bodies before parsing or calling Tavily", async () => {
+  let searched = false;
+  const handler = createResearchPostHandler({
+    verifyToken: async () => ({ uid: "test" }),
+    getApiKey: () => "key",
+    search: async () => { searched = true; return []; },
+  });
+  const response = await handler(makeRequest({ query: "cement", unused: "x".repeat(17 * 1024) }));
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).code, "request-too-large");
+  assert.equal(searched, false);
 });
 
 test("returns an explicit unavailable response when provider credentials are absent", async () => {
