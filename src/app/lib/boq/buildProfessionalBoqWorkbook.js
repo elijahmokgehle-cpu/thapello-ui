@@ -98,12 +98,36 @@ function styleWorksheetXml(xml, styleByCell, sectionRows, headerRow, summaryRows
     : withPageProperties.replace("</worksheet>", `${pageLayout}</worksheet>`);
 }
 
-function addPrintTitles(workbookXml) {
-  if (workbookXml.includes("_xlnm.Print_Titles")) return workbookXml;
+function configureWorkbookXml(workbookXml) {
   const printNames = '<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">\'BOQ\'!$1:$5</definedName></definedNames>';
-  return workbookXml.includes("<calcPr")
-    ? workbookXml.replace("<calcPr", `${printNames}<calcPr`)
-    : workbookXml.replace("</workbook>", `${printNames}</workbook>`);
+  let configured = workbookXml.includes("_xlnm.Print_Titles")
+    ? workbookXml
+    : workbookXml.includes("<calcPr")
+      ? workbookXml.replace("<calcPr", `${printNames}<calcPr`)
+      : workbookXml.replace("</workbook>", `${printNames}</workbook>`);
+  if (/<calcPr[^>]*\/>/.test(configured)) {
+    configured = configured.replace(/<calcPr([^>]*)\/>/, '<calcPr$1 fullCalcOnLoad="1" forceFullCalc="1" calcMode="auto"/>');
+  } else if (!configured.includes("<calcPr")) {
+    configured = configured.replace("</workbook>", '<calcPr fullCalcOnLoad="1" forceFullCalc="1" calcMode="auto"/></workbook>');
+  }
+  return configured;
+}
+
+function numericValue(value) {
+  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : null;
+  if (typeof value !== "string" || !value.trim()) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function setFormulaCell(worksheet, ref, formula, cachedValue) {
+  const current = worksheet[ref] || {};
+  worksheet[ref] = {
+    ...current,
+    t: typeof cachedValue === "number" && Number.isFinite(cachedValue) ? "n" : "str",
+    f: formula,
+    v: cachedValue ?? "",
+  };
 }
 
 export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "internal" } = {}) {
@@ -128,19 +152,21 @@ export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "in
   ];
   const headers = presentation === "external"
     ? ["No.", "Item description", "Quantity", "Unit", "Final unit rate", "Line amount"]
-    : ["No.", "Section", "Item description", "Quantity", "Unit", "Notes / assumptions", "Pricing status", "Rate", "Amount"];
+    : ["No.", "Section", "Item description", "Quantity", "Unit", "Notes / assumptions", "Pricing status", "Rate", "Amount", "Material rate (internal)", "Material amount (internal)", "Labour rate (internal)", "Labour amount (internal)", "Other cost rate (internal)", "Other cost amount (internal)"];
   const rows = [
     ["BILL OF QUANTITIES"],
     ...metadata,
     headers,
   ];
-  const projectTitleMerges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }];
+  const projectTitleMerges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: presentation === "external" ? 5 : 8 } }];
   if (presentation === "internal") {
     for (let row = 1; row <= 3; row += 1) {
       for (const start of [1, 4, 7]) projectTitleMerges.push({ s: { r: row, c: start }, e: { r: row, c: start + (start === 7 ? 1 : 1) } });
     }
   }
   const sectionRows = new Set();
+  const lineItemRows = [];
+  const sectionSubtotalRows = [];
   const statusStyleByRow = new Map();
   let priorSection = null;
   const calculatedItems = calculateBoqTotals(items).items;
@@ -152,22 +178,48 @@ export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "in
           item.pricingStatus === "complete" && Number.isFinite(item.total) ? item.total : "Not confirmed"];
       })
     : exportData.spreadsheetRows;
-  spreadsheetRows.forEach((line) => {
+  let currentSectionRows = [];
+  const addSectionSubtotal = () => {
+    if (presentation !== "internal" || !priorSection || currentSectionRows.length === 0) return;
+    rows.push(["", "", `${priorSection} subtotal`, "", "", "", "", "", null]);
+    sectionSubtotalRows.push({ row: rows.length, itemRows: currentSectionRows });
+    currentSectionRows = [];
+  };
+  spreadsheetRows.forEach((line, index) => {
     const section = presentation === "external" ? null : (line[1] || "Unassigned");
     if (section && section !== priorSection) {
+      addSectionSubtotal();
       rows.push(["", section]);
       sectionRows.add(rows.length);
       priorSection = section;
     }
-    rows.push(line);
+    const item = calculatedItems[index] || {};
+    const componentRate = (field) => {
+      if (item.pricingBasis !== "components" || item.pricingStatus === "invalid") return null;
+      const applicability = item.componentApplicability?.[field];
+      if (applicability === "not_applicable") return 0;
+      return applicability === "applicable" ? numericValue(item[field]) : null;
+    };
+    const materialRate = componentRate("materialRate");
+    const labourRate = componentRate("labourRate");
+    const otherRate = componentRate("otherCost");
+    const row = presentation === "internal"
+      ? [...line, materialRate ?? "", null, labourRate ?? "", null, otherRate ?? "", null]
+      : line;
+    rows.push(row);
     const rowNumber = rows.length;
+    lineItemRows.push({ row: rowNumber, item, line });
+    if (section) currentSectionRows.push(rowNumber);
     if (presentation === "internal") statusStyleByRow.set(rowNumber, line[6] === "complete" ? 9
       : line[6] === "provisional" ? 10
         : line[6] === "invalid" ? 12
           : 11);
   });
+  addSectionSubtotal();
   rows.push([]);
   const summaryRows = new Set();
+  sectionSubtotalRows.forEach(({ row }) => summaryRows.add(row));
+  const financialRowByLabel = new Map();
   rows.push(presentation === "external" ? ["Financial summary"] : ["", "", "Financial summary"]);
   const financialLines = presentation === "internal"
     ? [
@@ -197,6 +249,7 @@ export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "in
       : ["", "", label + provisional, "", "", "", "", "", value];
     rows.push(row);
     summaryRows.add(rows.length);
+    financialRowByLabel.set(label, { row: rows.length, result });
   });
   if (presentation === "internal") {
     const legacySummaryValue = exportData.summaryAmount ?? exportData.summaryValue;
@@ -227,6 +280,9 @@ export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "in
   ] : [
     { wch: 6 }, { wch: 25 }, { wch: 52 }, { wch: 14 }, { wch: 12 },
     { wch: 48 }, { wch: 21 }, { wch: 18 }, { wch: 20 },
+    { wch: 18, hidden: true }, { wch: 18, hidden: true },
+    { wch: 18, hidden: true }, { wch: 18, hidden: true },
+    { wch: 18, hidden: true }, { wch: 18, hidden: true },
   ];
   worksheet["!rows"] = rows.map((_, index) => index === 0
     ? { hpt: 32 }
@@ -234,6 +290,73 @@ export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "in
       ? { hpt: 34 }
       : { hpt: 30 });
   worksheet["!merges"] = projectTitleMerges;
+  const amountColumn = presentation === "external" ? "F" : "I";
+  const quantityColumn = presentation === "external" ? "C" : "D";
+  const rateColumn = presentation === "external" ? "E" : "H";
+  lineItemRows.forEach(({ row, item, line }) => {
+    const cachedAmount = typeof line[presentation === "external" ? 5 : 8] === "number"
+      ? line[presentation === "external" ? 5 : 8]
+      : line[presentation === "external" ? 5 : 8];
+    setFormulaCell(worksheet, `${amountColumn}${row}`,
+      `IFERROR(VALUE(${quantityColumn}${row})*VALUE(${rateColumn}${row}),"${presentation === "external" ? "Not confirmed" : "Not available"}")`,
+      cachedAmount);
+    if (presentation === "internal") {
+      [["J", "K", "materialRate"], ["L", "M", "labourRate"], ["N", "O", "otherCost"]]
+        .forEach(([rateCol, amountCol]) => {
+          setFormulaCell(worksheet, `${amountCol}${row}`,
+            `IFERROR(VALUE(${quantityColumn}${row})*VALUE(${rateCol}${row}),0)`,
+            typeof worksheet[`${rateCol}${row}`]?.v === "number" && numericValue(item.qty) !== null
+              ? worksheet[`${rateCol}${row}`].v * numericValue(item.qty)
+              : 0);
+        });
+    }
+  });
+  sectionSubtotalRows.forEach(({ row, itemRows: subtotalItems }) => {
+    const refs = subtotalItems.map((itemRow) => `${amountColumn}${itemRow}`).join(",");
+    const values = subtotalItems.map((itemRow) => {
+      const value = lineItemRows.find((entry) => entry.row === itemRow)?.line[presentation === "external" ? 5 : 8];
+      return typeof value === "number" ? value : null;
+    }).filter((value) => value !== null);
+    const cached = values.length ? values.reduce((sum, value) => sum + value, 0) : "Not available";
+    setFormulaCell(worksheet, `${amountColumn}${row}`, `IF(COUNT(${refs})=0,"Not available",SUM(${refs}))`, cached);
+  });
+  const itemAmountRefs = lineItemRows.map(({ row }) => `${amountColumn}${row}`).join(",") || "0";
+  const summaryColumn = presentation === "external" ? "B" : "I";
+  const subtotalSummary = financialRowByLabel.get("Total excluding VAT");
+  const vatSummary = [...financialRowByLabel.entries()].find(([label]) => label.startsWith("Total VAT ("))?.[1];
+  const includingSummary = financialRowByLabel.get("Total including VAT");
+  const subtotalFormulaValue = presentation === "external"
+    ? lineItemRows.reduce((sum, { line }) => sum + (typeof line[5] === "number" ? line[5] : 0), 0)
+    : subtotalSummary?.result?.amount;
+  const vatFormulaValue = Number.isFinite(subtotalFormulaValue) && Number.isFinite(financial.vatRatePercent)
+    ? subtotalFormulaValue * financial.vatRatePercent / 100
+    : null;
+  const includingFormulaValue = Number.isFinite(subtotalFormulaValue) && Number.isFinite(vatFormulaValue)
+    ? subtotalFormulaValue + vatFormulaValue
+    : null;
+  if (subtotalSummary?.result && Number.isFinite(subtotalSummary.result.amount)) {
+    setFormulaCell(worksheet, `${summaryColumn}${subtotalSummary.row}`, `SUM(${itemAmountRefs})`, subtotalFormulaValue);
+  }
+  if (vatSummary?.result && Number.isFinite(vatFormulaValue) && subtotalSummary?.result && Number.isFinite(subtotalFormulaValue)) {
+    setFormulaCell(worksheet, `${summaryColumn}${vatSummary.row}`, `${summaryColumn}${subtotalSummary.row}*${financial.vatRatePercent}/100`, vatFormulaValue);
+  }
+  if (includingSummary?.result && Number.isFinite(includingFormulaValue) && subtotalSummary?.result && Number.isFinite(subtotalFormulaValue) && vatSummary) {
+    setFormulaCell(worksheet, `${summaryColumn}${includingSummary.row}`, `${summaryColumn}${subtotalSummary.row}+${summaryColumn}${vatSummary.row}`, includingFormulaValue);
+  }
+  if (presentation === "internal") {
+    const componentSummaries = [
+      ["Total material cost", "K"],
+      ["Total labour cost", "M"],
+      ["Total other cost", "O"],
+    ];
+    for (const [label, column] of componentSummaries) {
+      const summary = financialRowByLabel.get(label);
+      if (summary?.result && Number.isFinite(summary.result.amount)) {
+        const refs = lineItemRows.map(({ row }) => `${column}${row}`).join(",");
+        setFormulaCell(worksheet, `I${summary.row}`, `SUM(${refs})`, summary.result.amount);
+      }
+    }
+  }
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "BOQ");
   const raw = XLSX.write(workbook, { bookType: "xlsx", type: "array", cellStyles: true });
@@ -258,6 +381,6 @@ export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "in
     summaryRows,
     presentation
   ));
-  archive["xl/workbook.xml"] = strToU8(addPrintTitles(strFromU8(archive["xl/workbook.xml"])));
+  archive["xl/workbook.xml"] = strToU8(configureWorkbookXml(strFromU8(archive["xl/workbook.xml"])));
   return zipSync(archive, { level: 6 });
 }

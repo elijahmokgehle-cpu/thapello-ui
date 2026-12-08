@@ -14,13 +14,16 @@ export function normalizeResearchResults(results, retrievedAt = new Date().toISO
   return results.slice(0, 6).flatMap((result) => {
     const url = safeSourceUrl(result?.url);
     if (!url) return [];
+    const title = typeof result.title === "string" ? result.title.trim().slice(0, 300) : "";
+    const snippet = typeof result.content === "string" ? result.content.trim().slice(0, 1200) : "";
+    if (!title || !snippet) return [];
     let publisher;
     try { publisher = new URL(url).hostname.replace(/^www\./, ""); } catch { publisher = null; }
     return [{
-      title: typeof result.title === "string" ? result.title.slice(0, 300) : "Untitled source",
+      title,
       url,
       publisher,
-      snippet: typeof result.content === "string" ? result.content.slice(0, 1200) : "",
+      snippet,
       retrievedAt,
       ...(typeof result.published_date === "string" && result.published_date.trim()
         ? { publishedDate: result.published_date.slice(0, 80) }

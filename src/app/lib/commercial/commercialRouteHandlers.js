@@ -1,0 +1,82 @@
+const json = (body, status = 200) => Response.json(body, {
+  status,
+  headers: { "Cache-Control": "no-store" },
+});
+
+async function parseBody(request) {
+  const contentLength = Number(request.headers.get("content-length") || 0);
+  if (contentLength > 20000) return { error: json({ ok: false, code: "request-too-large", message: "The request is too large." }, 413) };
+  let value;
+  try {
+    const raw = await request.text();
+    if (!raw || raw.length > 20000) return { error: json({ ok: false, code: "invalid-request", message: "A valid request body is required." }, 413) };
+    value = JSON.parse(raw);
+  } catch {
+    return { error: json({ ok: false, code: "invalid-request", message: "A valid JSON request body is required." }, 400) };
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { error: json({ ok: false, code: "invalid-request", message: "A valid request body is required." }, 400) };
+  }
+  return { value };
+}
+
+export function createCommercialPostHandler({ getAuth, getDb, operation, mode }) {
+  return async function POST(request) {
+    const token = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
+    if (!token) return json({ ok: false, code: "unauthorized", message: "Sign in to continue." }, 401);
+
+    let auth;
+    try {
+      auth = getAuth();
+    } catch {
+      return json({ ok: false, code: "server-not-configured", message: "This commercial operation is not configured yet. Contact support." }, 503);
+    }
+    let identity;
+    try { identity = await auth.verifyIdToken(token, true); }
+    catch { return json({ ok: false, code: "unauthorized", message: "Your sign-in has expired. Sign in again." }, 401); }
+    if (!identity?.uid) return json({ ok: false, code: "unauthorized", message: "Sign in to continue." }, 401);
+
+    const parsed = await parseBody(request);
+    if (parsed.error) return parsed.error;
+    const idempotencyKey = mode === "payment" ? request.headers.get("idempotency-key") : undefined;
+    try {
+      const result = await operation({
+        db: getDb(),
+        uid: identity.uid,
+        input: parsed.value,
+        idempotencyKey,
+      });
+      return json({ ok: true, ...result }, result?.replayed ? 200 : 201);
+    } catch (error) {
+      const status = Number.isInteger(error?.status) ? error.status : 500;
+      const code = typeof error?.code === "string" ? error.code : "commercial-operation-failed";
+      const message = status < 500 && typeof error?.message === "string"
+        ? error.message
+        : "The commercial record could not be created. Try again or contact support.";
+      if (status >= 500) console.error("Commercial server operation failed", code);
+      return json({ ok: false, code, message }, status);
+    }
+  };
+}
+
+export function createCommercialGetHandler({ getAuth, getDb, operation }) {
+  return async function GET(request) {
+    const token = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
+    if (!token) return json({ ok: false, code: "unauthorized", message: "Sign in to continue." }, 401);
+    let auth;
+    try { auth = getAuth(); }
+    catch { return json({ ok: false, code: "server-not-configured", message: "Commercial balances are not available yet." }, 503); }
+    let identity;
+    try { identity = await auth.verifyIdToken(token, true); }
+    catch { return json({ ok: false, code: "unauthorized", message: "Your sign-in has expired. Sign in again." }, 401); }
+    if (!identity?.uid) return json({ ok: false, code: "unauthorized", message: "Sign in to continue." }, 401);
+    try {
+      const balances = await operation({ db: getDb(), uid: identity.uid });
+      return json({ ok: true, balances });
+    } catch (error) {
+      const code = typeof error?.code === "string" ? error.code : "commercial-balances-unavailable";
+      console.error("Commercial balance read failed", code);
+      return json({ ok: false, code, message: "Accurate invoice balances are temporarily unavailable." }, 503);
+    }
+  };
+}

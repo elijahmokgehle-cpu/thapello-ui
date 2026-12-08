@@ -43,6 +43,7 @@ service cloud.firestore {
         'projectSchemaVersion',
         'confirmedGrandTotal',
         'grandTotal',
+        'archivedAt',
         'structureId',
         'boqStructureId'
       ]);
@@ -75,7 +76,8 @@ service cloud.firestore {
         (!('intelligenceAnalysis' in data) || data.intelligenceAnalysis is map) &&
         (!('boqWorkflow' in data) || data.boqWorkflow is map) &&
         (!('structureId' in data) || data.structureId is string) &&
-        (!('boqStructureId' in data) || data.boqStructureId is string);
+        (!('boqStructureId' in data) || data.boqStructureId is string) &&
+        (!('archivedAt' in data) || data.archivedAt == null || data.archivedAt is timestamp);
     }
 
     function editableProjectFields() {
@@ -97,8 +99,15 @@ service cloud.firestore {
         'timestamp',
         'projectSchemaVersion',
         'confirmedGrandTotal',
-        'grandTotal'
+        'grandTotal',
+        'archivedAt'
       ];
+    }
+
+    function activeProjectOrRestore() {
+      return !('archivedAt' in resource.data) || resource.data.archivedAt == null ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archivedAt']) &&
+         request.resource.data.archivedAt == null);
     }
 
     match /projects/{projectId} {
@@ -115,10 +124,214 @@ service cloud.firestore {
         request.resource.data.userId == resource.data.userId &&
         request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(editableProjectFields()) &&
-        validProject(request.resource.data);
+        validProject(request.resource.data) &&
+        activeProjectOrRestore();
+
+      allow delete: if false;
+    }
+
+    function validConversation(data) {
+      return data.keys().hasOnly([
+          'conversationId', 'userId', 'title', 'projectId', 'schemaVersion',
+          'createdAt', 'updatedAt', 'conversationContext'
+        ]) &&
+        data.keys().hasAll([
+          'conversationId', 'userId', 'title', 'projectId', 'schemaVersion',
+          'createdAt', 'updatedAt', 'conversationContext'
+        ]) &&
+        data.conversationId is string && data.conversationId.size() > 0 && data.conversationId.size() <= 128 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 80 &&
+        (data.projectId == null || data.projectId is string) &&
+        data.schemaVersion is int && data.schemaVersion == 1 &&
+        data.createdAt is timestamp && data.updatedAt is timestamp &&
+        data.conversationContext is map;
+    }
+
+    match /conversations/{conversationId} {
+      function ownsLinkedProject(projectId) {
+        return projectId == null ||
+          get(/databases/$(database)/documents/projects/$(projectId)).data.userId == request.auth.uid;
+      }
+
+      function validProjectLinkUpdate() {
+        return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['projectId']) ||
+          (resource.data.projectId == null && ownsLinkedProject(request.resource.data.projectId));
+      }
+
+      allow create: if signedIn() &&
+        validConversation(request.resource.data) &&
+        ownsLinkedProject(request.resource.data.projectId) &&
+        request.resource.data.conversationId == conversationId &&
+        request.resource.data.userId == request.auth.uid;
+
+      allow get, list: if signedIn() &&
+        resource.data.userId == request.auth.uid;
+
+      allow update: if signedIn() &&
+        resource.data.userId == request.auth.uid &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['updatedAt', 'conversationContext', 'projectId']) &&
+        validConversation(request.resource.data) &&
+        validProjectLinkUpdate();
 
       allow delete: if signedIn() &&
         resource.data.userId == request.auth.uid;
+
+      match /messages/{messageId} {
+        function ownsParentConversation() {
+          return signedIn() &&
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == request.auth.uid;
+        }
+
+        function validMessage(data) {
+          return data.keys().hasOnly([
+              'userId', 'turnId', 'role', 'sequence', 'content',
+              'createdAt', 'followUp', 'evidenceClass', 'displayDetails'
+            ]) &&
+            data.keys().hasAll(['userId', 'turnId', 'role', 'sequence', 'content', 'createdAt']) &&
+            data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+            data.turnId is string && data.turnId.size() > 0 && data.turnId.size() <= 100 &&
+            data.role in ['user', 'assistant'] &&
+            data.sequence is int && data.sequence >= 0 &&
+            data.content is string && data.content.size() <= 20000 &&
+            data.createdAt is timestamp &&
+            (!('followUp' in data) || data.followUp == null || (data.followUp is string && data.followUp.size() <= 1000)) &&
+            (!('evidenceClass' in data) || (data.evidenceClass is string && data.evidenceClass.size() <= 120)) &&
+            (!('displayDetails' in data) || data.displayDetails is map);
+        }
+
+        allow get, list: if ownsParentConversation();
+        allow create: if ownsParentConversation() &&
+          validMessage(request.resource.data) &&
+          request.resource.data.userId == request.auth.uid;
+        allow update: if false;
+        allow delete: if ownsParentConversation();
+      }
+    }
+
+    match /companyProfiles/{userId} {
+      function validCompanyProfile(data) {
+        return data.keys().hasOnly([
+            'userId', 'companyName', 'registrationNumber', 'physicalAddress',
+            'postalAddress', 'telephone', 'email', 'vatNumber', 'bankName',
+            'bankAccountName', 'bankAccountNumber', 'bankBranchCode',
+            'bankReference', 'otherBusinessInformation', 'logoDataUrl', 'updatedAt'
+          ]) &&
+          data.keys().hasAll(['userId', 'companyName', 'updatedAt']) &&
+          data.userId == userId && data.userId == request.auth.uid &&
+          data.companyName is string && data.companyName.size() <= 200 &&
+          data.updatedAt is timestamp &&
+          (!('registrationNumber' in data) || data.registrationNumber is string) &&
+          (!('physicalAddress' in data) || data.physicalAddress is string) &&
+          (!('postalAddress' in data) || data.postalAddress is string) &&
+          (!('telephone' in data) || data.telephone is string) &&
+          (!('email' in data) || data.email is string) &&
+          (!('vatNumber' in data) || data.vatNumber is string) &&
+          (!('bankName' in data) || data.bankName is string) &&
+          (!('bankAccountName' in data) || data.bankAccountName is string) &&
+          (!('bankAccountNumber' in data) || data.bankAccountNumber is string) &&
+          (!('bankBranchCode' in data) || data.bankBranchCode is string) &&
+          (!('bankReference' in data) || data.bankReference is string) &&
+          (!('otherBusinessInformation' in data) || data.otherBusinessInformation is string) &&
+          (!('logoDataUrl' in data) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 300000));
+      }
+
+      allow get: if signedIn() && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if signedIn() && validCompanyProfile(request.resource.data);
+      allow update: if signedIn() && resource.data.userId == request.auth.uid &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'companyName', 'registrationNumber', 'physicalAddress', 'postalAddress',
+          'telephone', 'email', 'vatNumber', 'bankName', 'bankAccountName',
+          'bankAccountNumber', 'bankBranchCode', 'bankReference',
+          'otherBusinessInformation', 'logoDataUrl', 'updatedAt'
+        ]) && validCompanyProfile(request.resource.data);
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /commercialRecords/{recordId} {
+      function ownsProject(projectId) {
+        return projectId is string &&
+          get(/databases/$(database)/documents/projects/$(projectId)).data.userId == request.auth.uid;
+      }
+
+      function validRecord(data) {
+        return data.keys().hasOnly([
+            'recordId', 'ownerId', 'projectId', 'kind', 'number', 'status',
+            'snapshot', 'createdAt', 'updatedAt', 'dismissedAt', 'decisionHistory',
+            'paidTotalCents'
+          ]) &&
+          data.keys().hasAll([
+            'recordId', 'ownerId', 'projectId', 'kind', 'number', 'status',
+            'snapshot', 'createdAt', 'updatedAt'
+          ]) &&
+          data.recordId == recordId && data.ownerId == request.auth.uid &&
+          (data.projectId is string || (data.projectId == null && data.kind in ['invoice', 'payment'])) &&
+          data.kind in ['quotation', 'variation', 'invoice', 'payment', 'change', 'report'] &&
+          data.number is string && data.number.size() > 0 && data.number.size() <= 80 &&
+          data.status is string && data.snapshot is map &&
+          data.createdAt is timestamp && data.updatedAt is timestamp &&
+          (!('dismissedAt' in data) || data.dismissedAt == null || data.dismissedAt is timestamp) &&
+          (!('decisionHistory' in data) || (data.decisionHistory is list && data.decisionHistory.size() <= 20)) &&
+          (!('paidTotalCents' in data) || (data.kind == 'invoice' && data.paidTotalCents is int && data.paidTotalCents >= 0)) &&
+          (data.kind != 'quotation' || data.status in ['draft', 'issued', 'accepted', 'rejected']) &&
+          (data.kind != 'variation' || data.status in ['draft', 'submitted', 'accepted', 'rejected']) &&
+          (data.kind != 'invoice' || data.status in ['draft', 'issued']) &&
+          (data.kind != 'payment' || data.status == 'recorded') &&
+          (data.kind != 'change' || data.status == 'observed') &&
+          (data.kind != 'report' || data.status == 'saved');
+      }
+
+      function validStatusTransition() {
+        return (resource.data.kind == 'quotation' &&
+            resource.data.status == 'draft' && request.resource.data.status == 'issued') ||
+          (resource.data.kind == 'invoice' &&
+            resource.data.status == 'draft' && request.resource.data.status == 'issued') ||
+          (resource.data.kind == 'variation' &&
+            resource.data.status == 'draft' && request.resource.data.status == 'submitted');
+      }
+
+      function validInitialStatus(data) {
+        return (data.kind == 'quotation' && data.status == 'draft') ||
+          (data.kind == 'variation' && data.status == 'draft') ||
+          (data.kind == 'change' && data.status == 'observed') ||
+          (data.kind == 'report' && data.status == 'saved');
+      }
+
+      allow get, list: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if signedIn() && validRecord(request.resource.data) &&
+        request.resource.data.kind in ['quotation', 'variation', 'change', 'report'] &&
+        validInitialStatus(request.resource.data) &&
+        !('decisionHistory' in request.resource.data) &&
+        ((request.resource.data.kind in ['quotation', 'variation', 'report'] && request.resource.data.projectId == '') ||
+          ownsProject(request.resource.data.projectId));
+      allow update: if signedIn() && resource.data.ownerId == request.auth.uid &&
+        request.resource.data.ownerId == resource.data.ownerId &&
+        request.resource.data.projectId == resource.data.projectId &&
+        request.resource.data.kind == resource.data.kind &&
+        request.resource.data.recordId == resource.data.recordId &&
+        request.resource.data.number == resource.data.number &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.snapshot == resource.data.snapshot &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'dismissedAt']) &&
+        validRecord(request.resource.data) &&
+        (validStatusTransition() ||
+          (resource.data.kind == 'change' && request.resource.data.status == resource.data.status));
+      allow delete: if false;
+    }
+
+    match /invoiceClaims/{quotationId} {
+      allow get: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow list: if false;
+      allow create: if false;
+      allow update, delete: if false;
+    }
+
+    match /paymentIdempotency/{recordId} {
+      allow read, write: if false;
     }
 
     match /{document=**} {

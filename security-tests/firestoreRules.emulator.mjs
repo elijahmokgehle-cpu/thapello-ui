@@ -12,8 +12,10 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   orderBy,
   query,
+  runTransaction,
   setDoc,
   Timestamp,
   updateDoc,
@@ -63,6 +65,53 @@ function projectRecord(userId, overrides = {}) {
 async function seedProject(id, data) {
   await testEnvironment.withSecurityRulesDisabled(async (context) => {
     await setDoc(doc(context.firestore(), "projects", id), data);
+  });
+}
+
+async function seedCommercialRecord(id, data) {
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "commercialRecords", id), {
+      recordId: id,
+      ownerId: data.ownerId,
+      projectId: data.projectId,
+      kind: data.kind,
+      number: id,
+      status: data.status,
+      snapshot: data.snapshot || {},
+      ...(data.paidTotalCents === undefined ? {} : { paidTotalCents: data.paidTotalCents }),
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    });
+  });
+}
+
+function conversationRecord(userId, overrides = {}) {
+  const timestamp = Timestamp.fromDate(new Date("2026-12-05T00:00:00.000Z"));
+  return {
+    conversationId: "test-conversation",
+    userId,
+    title: "Prepare a BOQ",
+    projectId: null,
+    schemaVersion: 1,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    conversationContext: {},
+    ...overrides,
+  };
+}
+
+async function seedConversation(id, ownerId) {
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await setDoc(doc(db, "conversations", id), conversationRecord(ownerId, { conversationId: id }));
+    await setDoc(doc(db, "conversations", id, "messages", "turn-1-user"), {
+      userId: ownerId,
+      turnId: "turn-1",
+      role: "user",
+      sequence: 0,
+      content: "Prepare a BOQ",
+      createdAt: Timestamp.now(),
+    });
   });
 }
 
@@ -155,6 +204,242 @@ test("valid owner project creation and updates remain allowed", async () => {
   assert.equal(saved.data().userId, "user-a");
 });
 
+test("projects can be archived and restored but cannot be deleted", async () => {
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  const ref = doc(db, "projects", "archive-project");
+  await assertSucceeds(setDoc(ref, projectRecord("user-a")));
+  await assertSucceeds(updateDoc(ref, { archivedAt: Timestamp.now() }));
+  await assertFails(updateDoc(ref, { projectName: "Change while archived" }));
+  await assertSucceeds(updateDoc(ref, { archivedAt: null }));
+  await assertSucceeds(updateDoc(ref, { projectName: "Change after restore" }));
+  await assertFails(deleteDoc(ref));
+});
+
+test("company profiles are readable and writable only by their owner", async () => {
+  const ownerDb = testEnvironment.authenticatedContext("user-a").firestore();
+  const otherDb = testEnvironment.authenticatedContext("user-b").firestore();
+  const ref = doc(ownerDb, "companyProfiles", "user-a");
+  await assertSucceeds(setDoc(ref, {
+    userId: "user-a", companyName: "Example QS", logoDataUrl: "data:image/png;base64,AAAA", updatedAt: Timestamp.now(),
+  }));
+  await assertSucceeds(getDoc(ref));
+  await assertFails(getDoc(doc(otherDb, "companyProfiles", "user-a")));
+  await assertFails(updateDoc(doc(otherDb, "companyProfiles", "user-a"), { companyName: "Hijacked" }));
+  await assertFails(deleteDoc(doc(otherDb, "companyProfiles", "user-a")));
+});
+
+test("commercial records are owner-scoped immutable snapshots with server-only terminal decisions", async () => {
+  await seedProject("commercial-project", projectRecord("user-b"));
+  await seedCommercialRecord("user-b-quote", {
+    ownerId: "user-b", projectId: "commercial-project", kind: "quotation", status: "issued",
+    snapshot: { lines: [{ description: "Work" }], finance: { total: 100 } },
+  });
+  await seedCommercialRecord("user-b-variation", {
+    ownerId: "user-b", projectId: "commercial-project", kind: "variation", status: "draft",
+    snapshot: { lines: [{ description: "Extra work" }] },
+  });
+  await seedCommercialRecord("user-b-invoice", {
+    ownerId: "user-b", projectId: "commercial-project", kind: "invoice", status: "issued",
+    snapshot: { quotationId: "user-b-quote", finance: { total: 100 } },
+  });
+  await seedCommercialRecord("user-b-payment", {
+    ownerId: "user-b", projectId: "commercial-project", kind: "payment", status: "recorded",
+    snapshot: { invoiceId: "user-b-invoice", amount: 10, date: "2026-12-05" },
+  });
+  const ownerDb = testEnvironment.authenticatedContext("user-b").firestore();
+  const otherDb = testEnvironment.authenticatedContext("user-a").firestore();
+  const ownerRef = doc(ownerDb, "commercialRecords", "user-b-quote");
+  const otherRef = doc(otherDb, "commercialRecords", "user-b-quote");
+  await assertSucceeds(getDoc(ownerRef));
+  await assertFails(getDoc(otherRef));
+  await assertFails(updateDoc(otherRef, { status: "accepted" }));
+  await assertFails(deleteDoc(otherRef));
+  await assertFails(updateDoc(ownerRef, { status: "accepted", updatedAt: Timestamp.now() }));
+  await assertFails(updateDoc(ownerRef, { status: "rejected", updatedAt: Timestamp.now() }));
+  await assertFails(updateDoc(ownerRef, { "snapshot.finance.total": 1 }));
+  await assertFails(deleteDoc(ownerRef));
+  for (const id of ["user-b-variation", "user-b-invoice", "user-b-payment"]) {
+    const foreignRecord = doc(otherDb, "commercialRecords", id);
+    await assertFails(getDoc(foreignRecord));
+    await assertFails(updateDoc(foreignRecord, { status: "rejected" }));
+    await assertFails(deleteDoc(foreignRecord));
+  }
+});
+
+test("commercial register queries succeed only when constrained to the authenticated owner", async () => {
+  await seedCommercialRecord("query-user-a", { ownerId: "user-a", projectId: "", kind: "report", status: "saved" });
+  await seedCommercialRecord("query-user-b", { ownerId: "user-b", projectId: "", kind: "report", status: "saved" });
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  const ownRecords = await assertSucceeds(getDocs(query(
+    collection(db, "commercialRecords"),
+    where("ownerId", "==", "user-a"),
+    orderBy("updatedAt", "desc"),
+    limit(300),
+  )));
+  assert.deepEqual(ownRecords.docs.map((entry) => entry.id), ["query-user-a"]);
+  await assertFails(getDocs(query(
+    collection(db, "commercialRecords"),
+    where("ownerId", "==", "user-b"),
+    orderBy("updatedAt", "desc"),
+    limit(300),
+  )));
+});
+
+test("clients can only create draft commercial documents and cannot record client decisions directly", async () => {
+  await seedProject("decision-project", projectRecord("user-a"));
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  const makeRecord = (id, kind, status) => ({
+    recordId: id,
+    ownerId: "user-a",
+    projectId: "decision-project",
+    kind,
+    number: id,
+    status,
+    snapshot: { lines: [], finance: { total: 100 } },
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
+
+  for (const [kind, status] of [
+    ["quotation", "accepted"], ["quotation", "rejected"],
+    ["variation", "accepted"], ["variation", "rejected"],
+  ]) {
+    const id = `direct-${kind}-${status}`;
+    await assertFails(setDoc(doc(db, "commercialRecords", id), makeRecord(id, kind, status)));
+  }
+
+  const draftQuote = doc(db, "commercialRecords", "decision-draft-quote");
+  const draftVariation = doc(db, "commercialRecords", "decision-draft-variation");
+  await assertSucceeds(setDoc(draftQuote, makeRecord("decision-draft-quote", "quotation", "draft")));
+  await assertSucceeds(setDoc(draftVariation, makeRecord("decision-draft-variation", "variation", "draft")));
+  await assertSucceeds(updateDoc(draftQuote, { status: "issued", updatedAt: Timestamp.now() }));
+  await assertSucceeds(updateDoc(draftVariation, { status: "submitted", updatedAt: Timestamp.now() }));
+
+  for (const ref of [draftQuote, draftVariation]) {
+    for (const decision of ["accepted", "rejected"]) {
+      await assertFails(updateDoc(ref, { status: decision, updatedAt: Timestamp.now() }));
+    }
+    await assertFails(updateDoc(ref, { decisionHistory: [{ decision: "accepted" }] }));
+  }
+});
+
+test("owners can save unassigned commercial reports and cannot save them as another record type", async () => {
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  for (const [kind, status] of [["quotation", "draft"], ["variation", "draft"]]) {
+    const id = `unassigned-${kind}`;
+    await assertSucceeds(setDoc(doc(db, "commercialRecords", id), {
+      recordId: id, ownerId: "user-a", projectId: "", kind, number: id, status,
+      snapshot: { lines: [{ description: "Recorded scope" }] },
+      createdAt: Timestamp.now(), updatedAt: Timestamp.now(),
+    }));
+  }
+  const report = {
+    recordId: "report-1", ownerId: "user-a", projectId: "", kind: "report", number: "report-1", status: "saved",
+    snapshot: { documentType: "report", lines: [], finance: { total: 0 } },
+    createdAt: Timestamp.now(), updatedAt: Timestamp.now(),
+  };
+  await assertSucceeds(setDoc(doc(db, "commercialRecords", "report-1"), report));
+  await assertFails(setDoc(doc(db, "commercialRecords", "bad-report"), { ...report, recordId: "bad-report", number: "bad-report", status: "issued" }));
+  await assertFails(setDoc(doc(db, "commercialRecords", "report-linked-elsewhere"), { ...report, recordId: "report-linked-elsewhere", number: "report-linked-elsewhere", projectId: "foreign-project" }));
+});
+
+test("owners can read historical payments but cannot create or mutate payment accounting from a client", async () => {
+  await seedProject("payment-project", projectRecord("user-a"));
+  await seedCommercialRecord("payment-invoice", {
+    ownerId: "user-a", projectId: "payment-project", kind: "invoice", status: "issued",
+    snapshot: { quotationId: "quote", finance: { total: 100 } },
+  });
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  const makePayment = (id, amount, invoiceId = "payment-invoice", projectId = "payment-project") => ({
+    recordId: id, ownerId: "user-a", projectId, kind: "payment", number: id, status: "recorded",
+    snapshot: { invoiceId, amount, date: "2026-12-05" }, createdAt: Timestamp.now(), updatedAt: Timestamp.now(),
+  });
+  await seedCommercialRecord("existing-payment", {
+    ownerId: "user-a", projectId: "payment-project", kind: "payment", status: "recorded",
+    snapshot: { invoiceId: "payment-invoice", amount: 10, date: "2026-12-05" },
+  });
+  await assertSucceeds(getDoc(doc(db, "commercialRecords", "existing-payment")));
+  await assertSucceeds(getDoc(doc(db, "commercialRecords", "payment-invoice")));
+  await assertFails(setDoc(doc(db, "commercialRecords", "valid-payment"), makePayment("valid-payment", 50)));
+  await assertFails(setDoc(doc(db, "commercialRecords", "negative-payment"), makePayment("negative-payment", -1)));
+  await assertFails(setDoc(doc(db, "commercialRecords", "wrong-invoice-project"), makePayment("wrong-invoice-project", 10, "missing-invoice")));
+  await assertFails(updateDoc(doc(db, "commercialRecords", "payment-invoice"), { paidTotalCents: 9000 }));
+  await assertFails(updateDoc(doc(db, "commercialRecords", "existing-payment"), { "snapshot.amount": 900 }));
+  await assertFails(deleteDoc(doc(db, "commercialRecords", "existing-payment")));
+  await assertFails(setDoc(doc(db, "paymentIdempotency", "forged-claim"), { ownerId: "user-a", paymentId: "fake" }));
+  const otherDb = testEnvironment.authenticatedContext("user-b").firestore();
+  await assertFails(getDoc(doc(otherDb, "commercialRecords", "payment-invoice")));
+});
+
+test("clients cannot create invoices or claims while owners retain read access to historical records", async () => {
+  await seedProject("invoice-project", projectRecord("user-a"));
+  await seedCommercialRecord("accepted-quote", {
+    ownerId: "user-a", projectId: "invoice-project", kind: "quotation", status: "accepted",
+    snapshot: { company: { companyName: "Example QS" }, lines: [], finance: { total: 100 } },
+  });
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  const invoice = {
+    recordId: "invoice-1", ownerId: "user-a", projectId: "invoice-project", kind: "invoice",
+    number: "invoice-1", status: "issued", snapshot: { quotationId: "accepted-quote", lines: [], finance: { total: 100 } }, paidTotalCents: 0,
+    createdAt: Timestamp.now(), updatedAt: Timestamp.now(),
+  };
+  await assertFails(setDoc(doc(db, "commercialRecords", "invoice-without-claim"), {
+    ...invoice, recordId: "invoice-without-claim", number: "invoice-without-claim",
+  }));
+  await assertFails(runTransaction(db, async (transaction) => {
+    transaction.set(doc(db, "commercialRecords", "invoice-1"), invoice);
+    transaction.set(doc(db, "invoiceClaims", "accepted-quote"), {
+      quotationId: "accepted-quote", invoiceId: "invoice-1", ownerId: "user-a",
+      projectId: "invoice-project", createdAt: Timestamp.now(),
+    });
+  }));
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, "commercialRecords", "invoice-1"), invoice);
+    await setDoc(doc(adminDb, "invoiceClaims", "accepted-quote"), {
+      quotationId: "accepted-quote", invoiceId: "invoice-1", ownerId: "user-a",
+      projectId: "invoice-project", createdAt: Timestamp.now(),
+    });
+  });
+  await assertSucceeds(getDoc(doc(db, "commercialRecords", "invoice-1")));
+  await assertSucceeds(getDoc(doc(db, "invoiceClaims", "accepted-quote")));
+  await seedCommercialRecord("draft-invoice", {
+    ownerId: "user-a", projectId: "invoice-project", kind: "invoice", status: "draft",
+    snapshot: { lines: [], finance: { total: 100 } }, paidTotalCents: 0,
+  });
+  await assertSucceeds(updateDoc(doc(db, "commercialRecords", "draft-invoice"), { status: "issued", updatedAt: Timestamp.now() }));
+  await assertFails(updateDoc(doc(db, "commercialRecords", "draft-invoice"), { status: "draft", updatedAt: Timestamp.now() }));
+  await assertFails(updateDoc(doc(db, "commercialRecords", "draft-invoice"), { paidTotalCents: 100 }));
+  await seedCommercialRecord("standalone-draft-invoice", {
+    ownerId: "user-a", projectId: null, kind: "invoice", status: "draft",
+    snapshot: { lines: [], finance: { total: 100 } }, paidTotalCents: 0,
+  });
+  await assertSucceeds(updateDoc(doc(db, "commercialRecords", "standalone-draft-invoice"), { status: "issued", updatedAt: Timestamp.now() }));
+  await assertFails(updateDoc(doc(db, "commercialRecords", "standalone-draft-invoice"), { status: "issued", updatedAt: Timestamp.now(), paidTotalCents: 100 }));
+  await assertFails(setDoc(doc(db, "commercialRecords", "another-invoice"), {
+    ...invoice, recordId: "another-invoice", number: "another-invoice",
+  }));
+  await assertFails(updateDoc(doc(db, "commercialRecords", "invoice-1"), { status: "accepted" }));
+  await assertFails(updateDoc(doc(db, "commercialRecords", "invoice-1"), { paidTotalCents: 10000 }));
+  await assertFails(setDoc(doc(db, "invoiceClaims", "second-claim"), {
+    quotationId: "accepted-quote", invoiceId: "another-invoice", ownerId: "user-a",
+    projectId: "invoice-project", createdAt: Timestamp.now(),
+  }));
+  await assertFails(updateDoc(doc(db, "invoiceClaims", "accepted-quote"), { invoiceId: "another-invoice" }));
+  await assertFails(deleteDoc(doc(db, "invoiceClaims", "accepted-quote")));
+  const otherDb = testEnvironment.authenticatedContext("user-b").firestore();
+  await assertFails(getDoc(doc(otherDb, "invoiceClaims", "accepted-quote")));
+
+  await seedCommercialRecord("draft-quote", {
+    ownerId: "user-a", projectId: "invoice-project", kind: "quotation", status: "draft",
+    snapshot: { company: { companyName: "Example QS" }, lines: [], finance: { total: 100 } },
+  });
+  await assertFails(setDoc(doc(db, "invoiceClaims", "draft-quote"), {
+    quotationId: "draft-quote", invoiceId: "invoice-2", ownerId: "user-a",
+    projectId: "invoice-project", createdAt: Timestamp.now(),
+  }));
+});
+
 test("current Thapello project builder can create, reopen, and update an issued BOQ", async () => {
   const db = testEnvironment.authenticatedContext("user-a").firestore();
   const now = () => new Date("2026-12-03T00:00:00.000Z");
@@ -226,10 +511,19 @@ test("current Thapello project builder can create, reopen, and update an issued 
   assert.equal(updated.data().userId, "user-a");
 });
 
-test("owners can delete their own projects", async () => {
+test("owners can archive and restore their own projects but cannot delete them", async () => {
   await seedProject("user-a-project", projectRecord("user-a"));
-  const db = testEnvironment.authenticatedContext("user-a").firestore();
-  await assertSucceeds(deleteDoc(doc(db, "projects", "user-a-project")));
+  const ownerDb = testEnvironment.authenticatedContext("user-a").firestore();
+  const otherDb = testEnvironment.authenticatedContext("user-b").firestore();
+  const ownerProject = doc(ownerDb, "projects", "user-a-project");
+  const otherProject = doc(otherDb, "projects", "user-a-project");
+
+  await assertFails(updateDoc(otherProject, { archivedAt: Timestamp.now() }));
+  await assertSucceeds(updateDoc(ownerProject, { archivedAt: Timestamp.now() }));
+  await assertFails(updateDoc(otherProject, { archivedAt: null }));
+  await assertFails(deleteDoc(otherProject));
+  await assertSucceeds(updateDoc(ownerProject, { archivedAt: null }));
+  await assertFails(deleteDoc(ownerProject));
 });
 
 test("updateDoc-style full record saves preserve unmodified legacy fields", async () => {
@@ -328,4 +622,118 @@ test("unrecognised collections and paths are denied", async () => {
   await assertFails(setDoc(doc(db, "privateNotes", "note-1"), { userId: "user-a" }));
   await assertFails(getDoc(doc(db, "privateNotes", "note-1")));
   await assertFails(getDoc(doc(db, "projects", "project-1", "privateNotes", "note-1")));
+});
+
+test("conversation records and messages are private to their authenticated owner", async () => {
+  await seedConversation("user-b-conversation", "user-b");
+  const userA = testEnvironment.authenticatedContext("user-a").firestore();
+  const userB = testEnvironment.authenticatedContext("user-b").firestore();
+  const conversationA = doc(userA, "conversations", "user-b-conversation");
+  const messageA = doc(userA, "conversations", "user-b-conversation", "messages", "turn-1-user");
+
+  await assertFails(getDoc(conversationA));
+  await assertFails(getDoc(messageA));
+  await assertFails(updateDoc(conversationA, { title: "Hijacked" }));
+  await assertFails(updateDoc(messageA, { content: "Hijacked" }));
+  await assertFails(deleteDoc(conversationA));
+  await assertFails(deleteDoc(messageA));
+  const ownerMessages = await assertSucceeds(getDocs(collection(userB, "conversations", "user-b-conversation", "messages")));
+  assert.equal(ownerMessages.size, 1);
+});
+
+test("conversation queries must constrain results to the authenticated owner", async () => {
+  await seedConversation("user-a-conversation", "user-a");
+  await seedConversation("user-b-conversation", "user-b");
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  const owned = await assertSucceeds(getDocs(query(
+    collection(db, "conversations"),
+    where("userId", "==", "user-a"),
+    orderBy("updatedAt", "desc"),
+  )));
+  assert.deepEqual(owned.docs.map((entry) => entry.id), ["user-a-conversation"]);
+  await assertFails(getDocs(query(
+    collection(db, "conversations"),
+    where("userId", "==", "user-b"),
+    orderBy("updatedAt", "desc"),
+  )));
+});
+
+test("owners can create, update metadata, and add valid role-tagged messages", async () => {
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  const conversationRef = doc(db, "conversations", "user-a-conversation");
+  const now = Timestamp.now();
+  await assertSucceeds(setDoc(conversationRef, conversationRecord("user-a", { conversationId: "user-a-conversation" })));
+  await assertSucceeds(updateDoc(conversationRef, {
+    updatedAt: Timestamp.fromDate(new Date(Date.now() + 1000)),
+    conversationContext: { projectName: "Test residence" },
+  }));
+  const userMessage = doc(db, "conversations", "user-a-conversation", "messages", "turn-1-user");
+  await assertSucceeds(setDoc(userMessage, {
+    userId: "user-a",
+    turnId: "turn-1",
+    role: "user",
+    sequence: 0,
+    content: "Prepare a BOQ",
+    createdAt: now,
+  }));
+  const assistantMessage = doc(db, "conversations", "user-a-conversation", "messages", "turn-1-assistant");
+  await assertSucceeds(setDoc(assistantMessage, {
+    userId: "user-a",
+    turnId: "turn-1",
+    role: "assistant",
+    sequence: 1,
+    content: "I can help with that.",
+    followUp: null,
+    evidenceClass: "local-response",
+    createdAt: now,
+  }));
+  await assertSucceeds(deleteDoc(userMessage));
+  await assertSucceeds(deleteDoc(assistantMessage));
+  await assertSucceeds(deleteDoc(conversationRef));
+});
+
+test("conversation project links can only be added for the same user's project", async () => {
+  await seedProject("user-a-project", projectRecord("user-a"));
+  await seedProject("user-b-project", projectRecord("user-b"));
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  const linked = doc(db, "conversations", "linked-conversation");
+  await assertSucceeds(setDoc(linked, conversationRecord("user-a", {
+    conversationId: "linked-conversation",
+    projectId: "user-a-project",
+  })));
+  await assertFails(setDoc(doc(db, "conversations", "foreign-project-link"), conversationRecord("user-a", {
+    conversationId: "foreign-project-link",
+    projectId: "user-b-project",
+  })));
+
+  const unlinked = doc(db, "conversations", "unlinked-conversation");
+  await assertSucceeds(setDoc(unlinked, conversationRecord("user-a", { conversationId: "unlinked-conversation" })));
+  await assertSucceeds(updateDoc(unlinked, { projectId: "user-a-project" }));
+  await assertFails(updateDoc(unlinked, { projectId: "user-b-project" }));
+});
+
+test("conversation ownership, schema fields, and immutable messages are enforced", async () => {
+  await seedConversation("user-a-conversation", "user-a");
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  const conversationRef = doc(db, "conversations", "user-a-conversation");
+  const messageRef = doc(db, "conversations", "user-a-conversation", "messages", "turn-1-user");
+  await assertFails(updateDoc(conversationRef, { userId: "user-b" }));
+  await assertFails(updateDoc(conversationRef, { unexpected: true }));
+  await assertFails(setDoc(doc(db, "conversations", "invalid-conversation"), conversationRecord("user-a", { secret: "unexpected" })));
+  await assertFails(updateDoc(messageRef, { content: "overwritten" }));
+  await assertFails(setDoc(doc(db, "conversations", "user-a-conversation", "messages", "invalid-role"), {
+    userId: "user-a", turnId: "turn-2", role: "system", sequence: 2,
+    content: "not allowed", createdAt: Timestamp.now(),
+  }));
+});
+
+test("unauthenticated users cannot access conversations or messages", async () => {
+  await seedConversation("private-conversation", "user-a");
+  const db = testEnvironment.unauthenticatedContext().firestore();
+  await assertFails(getDoc(doc(db, "conversations", "private-conversation")));
+  await assertFails(getDocs(collection(db, "conversations", "private-conversation", "messages")));
+  await assertFails(updateDoc(doc(db, "conversations", "private-conversation"), { title: "Not signed in" }));
+  await assertFails(deleteDoc(doc(db, "conversations", "private-conversation")));
+  await assertFails(deleteDoc(doc(db, "conversations", "private-conversation", "messages", "turn-1-user")));
+  await assertFails(setDoc(doc(db, "conversations", "new-conversation"), conversationRecord("user-a", { conversationId: "new-conversation" })));
 });

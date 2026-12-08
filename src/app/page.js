@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import useAuth from "./lib/useAuth";
 import { db } from "./lib/firebase";
 import jsPDF from "jspdf";
@@ -11,11 +12,16 @@ import {
   collection,
   addDoc,
   doc,
+  deleteDoc,
+  getDoc,
   getDocs,
   query,
   where,
   orderBy,
+  limit,
   updateDoc,
+  serverTimestamp,
+  writeBatch,
 } from "firebase/firestore";
 import ProjectDetailsForm from "./components/ProjectDetailsForm";
 import BOQEditor from "./components/BOQEditor";
@@ -176,6 +182,8 @@ export default function Page() {
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [projectLoadError, setProjectLoadError] = useState("");
   const [conversationEntries, setConversationEntries] = useState([]);
+  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [conversationLoadError, setConversationLoadError] = useState("");
   const [logoutError, setLogoutError] = useState("");
 
   const [requestDescription, setRequestDescription] = useState("");
@@ -404,11 +412,114 @@ export default function Page() {
     }
   }, [user]);
 
+  const loadConversations = useCallback(async () => {
+    if (!user?.uid) {
+      setConversationEntries([]);
+      return;
+    }
+    setConversationLoadError("");
+    try {
+      const conversationQuery = query(
+        collection(db, "conversations"),
+        where("userId", "==", user.uid),
+        orderBy("updatedAt", "desc"),
+        limit(25)
+      );
+      const snapshot = await getDocs(conversationQuery);
+      setConversationEntries(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() })));
+    } catch (loadError) {
+      console.error(loadError);
+      setConversationLoadError("Conversation history could not be loaded. Retry to check your saved conversations.");
+    }
+  }, [user]);
+
+  const handleConversationSaved = useCallback((conversationId, activateConversation = true) => {
+    if (activateConversation) setActiveConversationId(conversationId);
+    loadConversations();
+  }, [loadConversations]);
+
   const selectConversation = (conversationId) => {
-    document.getElementById(`conversation-turn-${conversationId}`)?.scrollIntoView({
-      behavior: "smooth",
-      block: "start",
-    });
+    const selected = conversationEntries.find((entry) => entry.id === conversationId);
+    if (selected?.projectId && selected.projectId !== activeProjectId) {
+      const associatedProject = projects.find((project) => project.id === selected.projectId);
+      if (associatedProject) {
+        openProject(associatedProject);
+      } else if (activeProjectId) {
+        setConversationLoadError("This conversation is linked to a saved project that is not available in this workspace.");
+        return;
+      }
+    }
+    setConversationLoadError("");
+    setActiveConversationId(conversationId);
+  };
+
+  const deleteConversation = async (conversationId) => {
+    if (!user?.uid || !conversationId) return;
+    const conversation = conversationEntries.find((entry) => entry.id === conversationId);
+    if (!conversation || conversation.userId !== user.uid) return;
+    if (!window.confirm(`Delete the conversation “${conversation.title || "Untitled conversation"}” and its messages? This cannot be undone.`)) return;
+    try {
+      const conversationRef = doc(db, "conversations", conversationId);
+      const currentConversation = await getDoc(conversationRef);
+      if (!currentConversation.exists() || currentConversation.data().userId !== user.uid) {
+        throw new Error("Conversation ownership could not be verified.");
+      }
+      const messagesRef = collection(db, "conversations", conversationId, "messages");
+      const messages = await getDocs(messagesRef);
+      for (let start = 0; start < messages.docs.length; start += 450) {
+        const batch = writeBatch(db);
+        messages.docs.slice(start, start + 450).forEach((entry) => batch.delete(entry.ref));
+        await batch.commit();
+      }
+      await deleteDoc(conversationRef);
+      setConversationEntries((current) => current.filter((entry) => entry.id !== conversationId));
+      if (activeConversationId === conversationId) setActiveConversationId(null);
+    } catch (deleteError) {
+      console.error(deleteError);
+      setConversationLoadError("The conversation could not be deleted. Check your connection and try again.");
+    }
+  };
+
+  const archiveProject = async (project) => {
+    if (!user?.uid || !project?.id || project.userId !== user.uid) return;
+    const isActive = project.id === activeProjectId;
+    const detail = isActive
+      ? " Its current workspace will close, while its conversations and commercial records remain available."
+      : "";
+    if (!window.confirm(`Archive saved project “${project.projectName || "Untitled project"}”?${detail} You can restore it later.`)) return;
+    try {
+      const projectRef = doc(db, "projects", project.id);
+      const snapshot = await getDoc(projectRef);
+      if (!snapshot.exists() || snapshot.data().userId !== user.uid || snapshot.data().archivedAt) {
+        throw new Error("Project ownership could not be verified.");
+      }
+      await updateDoc(projectRef, { archivedAt: serverTimestamp() });
+      setProjects((current) => current.map((entry) => entry.id === project.id
+        ? { ...entry, archivedAt: new Date() }
+        : entry));
+      if (isActive) resetBOQ();
+    } catch (deleteError) {
+      console.error(deleteError);
+      setProjectFeedback("The project could not be archived. Check your connection and try again.");
+    }
+  };
+
+  const restoreArchivedProject = async (project) => {
+    if (!user?.uid || !project?.id || project.userId !== user.uid) return;
+    try {
+      const projectRef = doc(db, "projects", project.id);
+      const snapshot = await getDoc(projectRef);
+      if (!snapshot.exists() || snapshot.data().userId !== user.uid || !snapshot.data().archivedAt) {
+        throw new Error("Project ownership could not be verified.");
+      }
+      await updateDoc(projectRef, { archivedAt: null });
+      setProjects((current) => current.map((entry) => entry.id === project.id
+        ? { ...entry, archivedAt: null }
+        : entry));
+    } catch (restoreError) {
+      console.error(restoreError);
+      setProjectFeedback("The project could not be restored. Check your connection and try again.");
+    }
   };
 
   const handleLogout = async () => {
@@ -426,10 +537,13 @@ export default function Page() {
       if (!user) {
         router.push("/login");
       } else {
-        queueMicrotask(loadProjects);
+        queueMicrotask(() => {
+          loadProjects();
+          loadConversations();
+        });
       }
     }
-  }, [loading, user, router, loadProjects]);
+  }, [loading, user, router, loadProjects, loadConversations]);
 
   const ensureBoqItemIds = (items) =>
     items.map((item) =>
@@ -911,6 +1025,7 @@ export default function Page() {
       nextDocumentSessionKey
     );
     setActiveProjectId(null);
+    setActiveConversationId(null);
     setGlobalMarginPercent("");
     setDocumentSessionKey(nextDocumentSessionKey);
     setDocumentContext(createEmptyDocumentContext(nextDocumentSessionKey));
@@ -1210,6 +1325,27 @@ export default function Page() {
       const projectRecord = makeProjectRecord();
       const result = await persistProjectRecord(projectRecord);
 
+      if (activeConversationId && result.id) {
+        try {
+          const conversationRef = doc(db, "conversations", activeConversationId);
+          const conversationSnapshot = await getDoc(conversationRef);
+          if (
+            conversationSnapshot.exists() &&
+            conversationSnapshot.data().userId === user.uid &&
+            conversationSnapshot.data().projectId == null
+          ) {
+            await updateDoc(conversationRef, {
+              projectId: result.id,
+              updatedAt: serverTimestamp(),
+            });
+            await loadConversations();
+          }
+        } catch (linkError) {
+          console.error(linkError);
+          setConversationLoadError("The project was saved, but its conversation could not be linked to the project.");
+        }
+      }
+
       const validationNotice = validation.issues.length > 0
         ? `\n\nSaved with ${validation.issues.length} item validation issue(s):\n${validation.issues
             .slice(0, 8)
@@ -1473,6 +1609,7 @@ export default function Page() {
       nextDocumentSessionKey
     );
     setActiveProjectId(nextProjectId);
+    setActiveConversationId(null);
     setGlobalMarginPercent("");
     setDocumentSessionKey(nextDocumentSessionKey);
     setDocumentContext(createEmptyDocumentContext(nextDocumentSessionKey));
@@ -1528,17 +1665,26 @@ export default function Page() {
           <small>{projectType || "Project type pending"} · {area ? `${area} m²` : "Area pending"}</small>
         </div>
         <ThemeToggle />
+        <Link href="/commercial" className="app-header__commercial-link">Commercial</Link>
       </header>
 
       <div className="app-content-layout">
       <WorkspaceSidebar
         conversations={conversationEntries}
-        projects={projects}
+        activeConversationId={activeConversationId}
+        conversationLoadError={conversationLoadError}
+        projects={projects.filter((project) => !project.archivedAt)}
+        archivedProjects={projects.filter((project) => Boolean(project.archivedAt))}
         activeProjectId={activeProjectId}
         projectLoadError={projectLoadError}
         projectsLoading={projectsLoading}
         onSelectConversation={selectConversation}
+        onNewConversation={() => setActiveConversationId(null)}
+        onDeleteConversation={deleteConversation}
+        onRetryConversations={loadConversations}
         onOpenProject={openProject}
+        onArchiveProject={archiveProject}
+        onRestoreProject={restoreArchivedProject}
         onRetryProjects={loadProjects}
         onLogout={handleLogout}
         logoutError={logoutError}
@@ -1560,6 +1706,8 @@ export default function Page() {
         <ConversationalQsWorkspace
           key={projectSessionIdentity}
           authenticatedUser={user}
+          activeConversationId={activeConversationId}
+          onConversationSaved={handleConversationSaved}
           projectId={activeProjectId}
           projectContext={displayedProjectContext}
           existingItems={displayedBoq}

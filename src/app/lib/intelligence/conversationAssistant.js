@@ -143,6 +143,30 @@ function isExternalResearchRequest(text) {
     /\b(?:current|latest|in[- ]force)\b.{0,60}\b(?:standard|regulation|law|legislation|requirement|construction method|technical information|specification)\b/i.test(text);
 }
 
+export function shouldAttemptConversationResearch(intent, text = "") {
+  if (intent?.intentId === "research-source-questions" &&
+      intent?.resolution === "external-research-request") return true;
+  if (/^\s*(?:what is\s+)?-?\d+(?:\.\d+)?\s*[+*/×÷-]\s*-?\d+(?:\.\d+)?\s*\??\s*$/i.test(text)) return false;
+  return intent?.route === "education" &&
+    (["not-found", "definition-unavailable", "partial-match"].includes(intent?.resolution) ||
+      (intent?.resolution === "ambiguous" && intent?.termResult?.entries?.length === 0));
+}
+
+export function hasUsableExternalResearchSources(sources) {
+  return Array.isArray(sources) && sources.some((source) => {
+    if (typeof source?.url !== "string") return false;
+    try {
+      const url = new URL(source.url);
+      if (!["http:", "https:"].includes(url.protocol) || !url.hostname) return false;
+    } catch {
+      return false;
+    }
+    return typeof source.title === "string" && source.title.trim() !== "" &&
+      source.title.trim().toLowerCase() !== "untitled source" &&
+      typeof source.snippet === "string" && source.snippet.trim() !== "";
+  });
+}
+
 function isPriorResultExplanation(text, conversationContext) {
   return Boolean(
     conversationContext?.taskId &&

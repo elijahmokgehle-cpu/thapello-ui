@@ -2,7 +2,7 @@
 
 import { buildSavedProjectSummary } from "../lib/boq/buildSavedProjectSummary";
 
-export default function SavedProjectsList({ projects, openProject, activeProjectId = null }) {
+export default function SavedProjectsList({ projects, archivedProjects = [], openProject, archiveProject, restoreProject, activeProjectId = null }) {
   return (
     <div className="saved-projects-list">
       {projects.length === 0 ? (
@@ -27,11 +27,27 @@ export default function SavedProjectsList({ projects, openProject, activeProject
                       : `${project.currency || "R"}${summary.amount.toFixed(2)}`}
                   </strong>
                   <button className="button-quiet" onClick={() => openProject(project)}>Open project <span aria-hidden="true">→</span></button>
+                  <button className="button-quiet" type="button" onClick={() => archiveProject?.(project)}>Archive project</button>
                 </div>
               </article>
             );
           })}
         </div>
+      )}
+      {archivedProjects.length > 0 && (
+        <section className="saved-projects-list__archived" aria-labelledby="archived-projects-title">
+          <h3 id="archived-projects-title">Archived projects</h3>
+          <p>Archived projects keep their conversations and commercial records. Restore a project before editing its BOQ.</p>
+          <div className="saved-projects-list__grid">
+            {archivedProjects.map((project) => (
+              <article className="saved-project-card" key={project.id}>
+                <h3>{project.projectName}</h3>
+                <p>Archived project</p>
+                <button className="button-quiet" type="button" onClick={() => restoreProject?.(project)}>Restore project</button>
+              </article>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );

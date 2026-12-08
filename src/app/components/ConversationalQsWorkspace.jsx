@@ -1,7 +1,25 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from "firebase/firestore";
+import { db } from "../lib/firebase";
+import {
+  buildConversationTitle,
+  restoreConversationTurns,
+  serializeConversationContext,
+} from "../lib/conversations/conversationPersistence.js";
 import { submitConversationRequest } from "../lib/intelligence/conversationQsService";
+import { hasUsableExternalResearchSources, shouldAttemptConversationResearch } from "../lib/intelligence/conversationAssistant.js";
 import { createAnalysedRateProposal, createConversationalBoqAction } from "../lib/boq/conversationalBoqAction";
 import {
   adoptConfirmedProjectFacts,
@@ -419,6 +437,8 @@ function DocumentExportResponse({ turn, onRequestFormat }) {
 
 export default function ConversationalQsWorkspace({
   authenticatedUser,
+  activeConversationId = null,
+  onConversationSaved = NOOP,
   projectId,
   projectContext,
   existingItems,
@@ -440,6 +460,8 @@ export default function ConversationalQsWorkspace({
   const [conversationContext, setConversationContext] = useState(() =>
     createConversationContext()
   );
+  const [isLoadingConversation, setIsLoadingConversation] = useState(false);
+  const [conversationLoadAttempt, setConversationLoadAttempt] = useState(0);
   const [isProcessing, setIsProcessing] = useState(false);
   const [modelUnavailable, setModelUnavailable] = useState(false);
   const [error, setError] = useState("");
@@ -448,6 +470,10 @@ export default function ConversationalQsWorkspace({
   const shouldAutoScrollRef = useRef(false);
   const attachmentUrlsRef = useRef(new Set());
   const turnSequenceRef = useRef(0);
+  const conversationIdRef = useRef(null);
+  const selectedConversationIdRef = useRef(activeConversationId);
+  selectedConversationIdRef.current = activeConversationId;
+  const nextMessageSequenceRef = useRef(0);
   const previousProjectKey = useRef(projectKey);
   const preparationContext = guidedContext({
     projectId,
@@ -469,11 +495,120 @@ export default function ConversationalQsWorkspace({
   }, [conversationContext, onConversationContextChange]);
 
   useEffect(() => {
+    const id = conversationIdRef.current;
+    const uid = authenticatedUser?.uid;
+    if (!id || !uid || id !== activeConversationId) return;
+    updateDoc(doc(db, "conversations", id), {
+      updatedAt: serverTimestamp(),
+      conversationContext: serializeConversationContext(conversationContext),
+    }).then(() => onConversationSaved(id)).catch((saveError) => {
+      console.error(saveError);
+      setError("Conversation details could not be saved. Your current session is still available; retry after checking your connection.");
+    });
+  }, [conversationContext, activeConversationId, authenticatedUser?.uid, onConversationSaved]);
+
+  useEffect(() => {
     onConversationEntriesChange(turns.map(({ id, request: turnRequest }) => ({
       id,
       label: turnRequest?.trim() || "Conversation request",
     })));
   }, [turns, onConversationEntriesChange]);
+
+  useEffect(() => {
+    if (!activeConversationId) {
+      if (conversationIdRef.current) {
+        conversationIdRef.current = null;
+        nextMessageSequenceRef.current = 0;
+        setTurns([]);
+        setConversationContext(createConversationContext());
+        setError("");
+      }
+      setIsLoadingConversation(false);
+      return undefined;
+    }
+    if (conversationIdRef.current === activeConversationId) return undefined;
+    conversationIdRef.current = null;
+    let cancelled = false;
+    const restore = async () => {
+      setIsLoadingConversation(true);
+      setTurns([]);
+      setConversationContext(createConversationContext());
+      setError("");
+      try {
+        const parent = await getDoc(doc(db, "conversations", activeConversationId));
+        if (!parent.exists() || parent.data().userId !== authenticatedUser?.uid) {
+          throw new Error("This conversation is unavailable for the signed-in account.");
+        }
+        const messagesQuery = query(
+          collection(db, "conversations", activeConversationId, "messages"),
+          orderBy("sequence", "asc")
+        );
+        const messagesSnapshot = await getDocs(messagesQuery);
+        if (cancelled) return;
+        const messages = messagesSnapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }));
+        setTurns(restoreConversationTurns(messages));
+        nextMessageSequenceRef.current = messages.reduce(
+          (next, message) => Math.max(next, Number(message.sequence) + 1 || 0),
+          0
+        );
+        setConversationContext(parent.data().conversationContext || createConversationContext());
+        conversationIdRef.current = activeConversationId;
+      } catch (restoreError) {
+        if (cancelled) return;
+        console.error(restoreError);
+        setError("This conversation could not be opened. Check the connection or conversation access, then retry.");
+      } finally {
+        if (!cancelled) setIsLoadingConversation(false);
+      }
+    };
+    restore();
+    return () => { cancelled = true; };
+  }, [activeConversationId, authenticatedUser?.uid, conversationLoadAttempt]);
+
+  const persistConversationMessage = async ({ turnId, role, sequence, content, response, context, displayDetails, conversationId, sourceConversationId }) => {
+    const uid = authenticatedUser?.uid;
+    if (!uid || typeof content !== "string") return;
+    if (content.length > 20000) throw new Error("This message is too long to save in conversation history.");
+    let id = conversationId;
+    const parentRef = id
+      ? doc(db, "conversations", id)
+      : doc(collection(db, "conversations"));
+    if (!id) {
+      id = parentRef.id;
+      await setDoc(parentRef, {
+        conversationId: id,
+        userId: uid,
+        title: buildConversationTitle(content),
+        projectId: projectId || null,
+        schemaVersion: 1,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        conversationContext: serializeConversationContext(context),
+      });
+      if (selectedConversationIdRef.current === sourceConversationId) conversationIdRef.current = id;
+      onConversationSaved(id, selectedConversationIdRef.current === sourceConversationId);
+    }
+    const message = {
+      userId: uid,
+      turnId,
+      role,
+      sequence,
+      content,
+      createdAt: serverTimestamp(),
+      ...(role === "assistant" ? {
+        followUp: typeof response?.followUp === "string" ? response.followUp.slice(0, 1000) : null,
+        evidenceClass: typeof response?.evidenceClass === "string" ? response.evidenceClass.slice(0, 120) : "restored-conversation",
+        displayDetails: serializeConversationContext(displayDetails),
+      } : {}),
+    };
+    await setDoc(doc(db, "conversations", id, "messages", `${turnId}-${role}`), message);
+    await updateDoc(parentRef, {
+      updatedAt: serverTimestamp(),
+      conversationContext: serializeConversationContext(context),
+    });
+    onConversationSaved(id, selectedConversationIdRef.current === sourceConversationId);
+    return id;
+  };
 
   useEffect(() => {
     if (previousProjectKey.current !== projectKey) {
@@ -528,6 +663,10 @@ export default function ConversationalQsWorkspace({
 
   const submitRequest = async (text) => {
     const trimmed = text.trim();
+    if (isLoadingConversation) {
+      setError("Wait for the selected conversation to finish loading before sending a message.");
+      return;
+    }
     if (!trimmed) {
       setError("Describe the quantity surveying task you want to perform.");
       inputRef.current?.focus();
@@ -537,7 +676,12 @@ export default function ConversationalQsWorkspace({
     setError("");
     setRequest("");
     setIsProcessing(true);
-    const id = `turn-${turnSequenceRef.current++}`;
+    const id = globalThis.crypto?.randomUUID?.() || `turn-${Date.now()}-${turnSequenceRef.current++}`;
+    const messageSequence = nextMessageSequenceRef.current;
+    nextMessageSequenceRef.current += 2;
+    const sourceConversationId = activeConversationId;
+    let turnConversationId = sourceConversationId;
+    let userMessagePersisted = false;
     const exportFormats = detectConversationExportFormats(trimmed);
     shouldAutoScrollRef.current = true;
     setTurns((current) => [
@@ -554,6 +698,21 @@ export default function ConversationalQsWorkspace({
         attachments: [],
       },
     ]);
+    try {
+      turnConversationId = await persistConversationMessage({
+        turnId: id,
+        role: "user",
+        sequence: messageSequence,
+        content: trimmed,
+        context: conversationContext,
+        conversationId: sourceConversationId,
+        sourceConversationId,
+      });
+      userMessagePersisted = Boolean(turnConversationId);
+    } catch (saveError) {
+      console.error(saveError);
+      setError("This conversation could not be saved. Your current session is still available; retry after checking your connection.");
+    }
 
     try {
       await Promise.resolve();
@@ -573,9 +732,10 @@ export default function ConversationalQsWorkspace({
       };
       const boqProposal = createConversationalBoqAction(trimmed, existingItems, proposalContext) ||
         createAnalysedRateProposal(result, proposalContext);
-      if (result.intent?.intentId === "research-source-questions" &&
-          result.intent?.resolution === "external-research-request") {
+      let researchUnavailable = false;
+      if (shouldAttemptConversationResearch(result.intent, trimmed)) {
         if (!authenticatedUser) {
+          researchUnavailable = true;
           result.conversationResponse = {
             ...result.conversationResponse,
             message: "External research requires a signed-in account. No external search was performed.",
@@ -597,17 +757,20 @@ export default function ConversationalQsWorkspace({
             });
             const research = await response.json();
             result.externalResearch = research;
+            const hasUsableSources = research.ok && hasUsableExternalResearchSources(research.sources);
+            researchUnavailable = !hasUsableSources;
             result.conversationResponse = {
               ...result.conversationResponse,
               message: [
                 research.message || result.conversationResponse?.message,
-                result.internalKnowledge
+                (result.internalKnowledge?.entries?.length || result.knowledgeRetrieval?.entries?.length)
                   ? "I retrieved the internal QS guidance separately and labelled its editorial status below."
                   : null,
               ].filter(Boolean).join(" "),
-              evidenceClass: research.ok ? "external-source-research-unverified" : "external-research-unavailable",
+              evidenceClass: hasUsableSources ? "external-source-research-unverified" : "external-research-unavailable",
             };
           } catch {
+            researchUnavailable = true;
             result.conversationResponse = {
               ...result.conversationResponse,
               message: "External research could not be reached. No research findings were produced; please try again later.",
@@ -616,7 +779,7 @@ export default function ConversationalQsWorkspace({
           }
         }
       }
-      if (authenticatedUser && !modelUnavailable) {
+      if (authenticatedUser && !modelUnavailable && !researchUnavailable) {
         try {
           const idToken = await authenticatedUser.getIdToken();
           const modelResponse = await fetch("/api/intelligence", {
@@ -687,6 +850,21 @@ export default function ConversationalQsWorkspace({
               : turn
           )
         );
+        if (userMessagePersisted) try {
+          await persistConversationMessage({
+            turnId: id,
+            role: "assistant",
+            sequence: messageSequence + 1,
+            content: reportResponse.message,
+            response: reportResponse,
+            context: result.conversationContext || conversationContext,
+            conversationId: turnConversationId,
+            sourceConversationId,
+          });
+        } catch (saveError) {
+          console.error(saveError);
+          setError("The response is available, but this conversation update could not be saved.");
+        }
         return;
       }
 
@@ -714,6 +892,27 @@ export default function ConversationalQsWorkspace({
           }
           return turn;
         }));
+        if (userMessagePersisted) try {
+          await persistConversationMessage({
+            turnId: id,
+            role: "assistant",
+            sequence: messageSequence + 1,
+            content: result.conversationResponse?.message || "",
+            response: result.conversationResponse,
+            context: result.conversationContext || conversationContext,
+            displayDetails: {
+              externalResearch: result.externalResearch,
+              internalKnowledge: result.internalKnowledge,
+              knowledgeRetrieval: result.knowledgeRetrieval,
+              guidedPreparation,
+            },
+            conversationId: turnConversationId,
+            sourceConversationId,
+          });
+        } catch (saveError) {
+          console.error(saveError);
+          setError("The response is available, but this conversation update could not be saved.");
+        }
     } catch (processingError) {
       const message =
         processingError instanceof Error
@@ -726,6 +925,20 @@ export default function ConversationalQsWorkspace({
             : turn
         )
       );
+      if (userMessagePersisted) try {
+        await persistConversationMessage({
+          turnId: id,
+          role: "assistant",
+          sequence: messageSequence + 1,
+          content: message,
+          response: { evidenceClass: "processing-error" },
+          context: conversationContext,
+          conversationId: turnConversationId,
+          sourceConversationId,
+        });
+      } catch (saveError) {
+        console.error(saveError);
+      }
     } finally {
       setIsProcessing(false);
     }
@@ -1075,7 +1288,7 @@ export default function ConversationalQsWorkspace({
                 type="button"
                 key={starter}
                 onClick={() => void submitRequest(starter)}
-                disabled={isProcessing}
+                disabled={isProcessing || isLoadingConversation}
               >
                 {starter}
               </button>
@@ -1125,6 +1338,11 @@ export default function ConversationalQsWorkspace({
       </div>
 
       {error && <p className="conversation-workspace__error" role="alert">{error}</p>}
+      {activeConversationId && !conversationIdRef.current && !isLoadingConversation && (
+        <button type="button" className="button-quiet" onClick={() => setConversationLoadAttempt((attempt) => attempt + 1)}>
+          Retry opening conversation
+        </button>
+      )}
 
       <form
         className="conversation-workspace__form"
@@ -1141,14 +1359,14 @@ export default function ConversationalQsWorkspace({
           onChange={(event) => setRequest(event.target.value)}
           placeholder="Example: Help me prepare a BOQ for a residential building."
           rows={3}
-          disabled={isProcessing}
+          disabled={isProcessing || isLoadingConversation}
         />
         <button
           type="submit"
           className="button-primary"
-          disabled={isProcessing || request.trim().length === 0}
+          disabled={isProcessing || isLoadingConversation || request.trim().length === 0}
         >
-          {isProcessing ? "Processing..." : "Submit request"}
+          {isLoadingConversation ? "Loading conversation..." : isProcessing ? "Processing..." : "Submit request"}
         </button>
       </form>
     </section>

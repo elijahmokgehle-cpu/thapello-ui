@@ -141,7 +141,7 @@ function getAvailableCapabilities(result, knowledgeEntries, externalSources, tas
   const capabilities = new Set();
   const intentId = result.intent?.intentId;
   if (knowledgeEntries.length || intentId === "general-qs-education") capabilities.add("qs-knowledge");
-  if (externalSources.length || intentId === "research-source-questions") capabilities.add("external-research");
+  if (externalSources.some((source) => source.title && source.snippet)) capabilities.add("external-research");
   if (taskSummary?.taskId === "rate-analysis" || intentId === "rate-analysis") capabilities.add("rate-analysis");
   if (taskSummary?.taskId === "boq-preparation" || intentId === "boq-preparation") capabilities.add("guided-boq");
   if (["scope-assessment", "boq-review", "boq-pricing", "tender-quotation-evaluation", "construction-technical-explanation", "professional-deliverable"].includes(intentId)) {

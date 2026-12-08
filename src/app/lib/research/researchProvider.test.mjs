@@ -22,6 +22,13 @@ test("normalizes safe source links and retains available source dates and eviden
   assert.equal(sources[0].priceStatus, "No verified market rate established");
 });
 
+test("drops source records without descriptive content", () => {
+  assert.deepEqual(normalizeResearchResults([
+    { title: "", url: "https://example.com/empty", content: "" },
+    { title: "A title without a result snippet", url: "https://example.com/title", content: " " },
+  ]), []);
+});
+
 test("uses Tavily server authentication and requests bounded snippets without provider answers", async () => {
   let sent;
   const sources = await searchResearchProvider("cement Johannesburg", {

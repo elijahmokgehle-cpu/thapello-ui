@@ -85,3 +85,21 @@ test("sanitizes upstream provider failures", async () => {
   assert.equal(payload.code, "research-unavailable");
   assert.equal(JSON.stringify(payload).includes("secret"), false);
 });
+
+test("reports provider timeouts without claiming research findings", async () => {
+  const handler = createResearchPostHandler({
+    verifyToken: async () => ({ uid: "test" }),
+    getApiKey: () => "key",
+    search: async (_query, { signal }) => {
+      assert.ok(signal instanceof AbortSignal);
+      const error = new Error("timed out");
+      error.name = "AbortError";
+      throw error;
+    },
+  });
+  const response = await handler(makeRequest({ query: "Explain contingency" }));
+  const payload = await response.json();
+  assert.equal(response.status, 504);
+  assert.equal(payload.code, "research-timeout");
+  assert.match(payload.message, /No findings were produced/);
+});

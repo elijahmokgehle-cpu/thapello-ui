@@ -4,12 +4,20 @@ import SavedProjectsList from "./SavedProjectsList";
 
 export default function WorkspaceSidebar({
   conversations = [],
+  activeConversationId = null,
+  conversationLoadError = "",
   projects = [],
+  archivedProjects = [],
   activeProjectId,
   projectLoadError = "",
   projectsLoading = false,
   onSelectConversation,
+  onNewConversation,
+  onDeleteConversation,
+  onRetryConversations,
   onOpenProject,
+  onArchiveProject,
+  onRestoreProject,
   onRetryProjects,
   onLogout,
   logoutError = "",
@@ -19,18 +27,25 @@ export default function WorkspaceSidebar({
       <section className="workspace-sidebar__section" aria-labelledby="sidebar-conversations-title">
         <div className="workspace-sidebar__heading">
           <h2 id="sidebar-conversations-title">Conversations</h2>
-          <span>Current session</span>
+          <button className="button-quiet" type="button" onClick={onNewConversation}>New conversation</button>
         </div>
-        <nav aria-label="Conversations in this session">
+        {conversationLoadError ? (
+          <div className="workspace-sidebar__error" role="alert">
+            <p>{conversationLoadError}</p>
+            <button className="button-quiet" type="button" onClick={onRetryConversations}>Retry conversation history</button>
+          </div>
+        ) : null}
+        <nav aria-label="Saved conversations">
           {conversations.length === 0 ? (
-            <p className="workspace-sidebar__empty">Conversation entries from this session will appear here.</p>
+            <p className="workspace-sidebar__empty">Saved conversations will appear here.</p>
           ) : (
             <ul className="workspace-sidebar__conversation-list">
               {conversations.map((conversation) => (
-                <li key={conversation.id}>
-                  <button type="button" onClick={() => onSelectConversation?.(conversation.id)}>
-                    {conversation.label}
+                <li key={conversation.id} className="workspace-sidebar__conversation-item">
+                  <button type="button" aria-current={conversation.id === activeConversationId ? "page" : undefined} onClick={() => onSelectConversation?.(conversation.id)}>
+                    {conversation.title || conversation.label || "Untitled conversation"}
                   </button>
+                  <button className="button-quiet" type="button" aria-label={`Delete conversation ${conversation.title || "Untitled conversation"}`} onClick={() => onDeleteConversation?.(conversation.id)}>Delete</button>
                 </li>
               ))}
             </ul>
@@ -51,7 +66,7 @@ export default function WorkspaceSidebar({
           </div>
         ) : !projectsLoading ? (
           <div className="workspace-sidebar__projects">
-            <SavedProjectsList projects={projects} openProject={onOpenProject} activeProjectId={activeProjectId} />
+            <SavedProjectsList projects={projects} archivedProjects={archivedProjects} openProject={onOpenProject} archiveProject={onArchiveProject} restoreProject={onRestoreProject} activeProjectId={activeProjectId} />
           </div>
         ) : null}
       </section>

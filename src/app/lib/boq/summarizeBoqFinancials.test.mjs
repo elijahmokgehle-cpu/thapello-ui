@@ -51,6 +51,30 @@ test("component totals use applicable component costs and calculate margin witho
   assert.ok(Math.abs(summary.excludingVat.amount - (100 / 3)) < 1e-10);
 });
 
+test("category totals sum quantity-extended component amounts, not unit rates", () => {
+  const summary = summarizeBoqFinancials([
+    {
+      name: "Item 1",
+      qty: 1,
+      unit: "item",
+      pricingBasis: "components",
+      componentApplicability: { materialRate: "applicable", labourRate: "not_applicable", otherCost: "not_applicable" },
+      materialRate: 5,
+    },
+    {
+      name: "Item 2",
+      qty: 2,
+      unit: "item",
+      pricingBasis: "components",
+      componentApplicability: { materialRate: "applicable", labourRate: "not_applicable", otherCost: "not_applicable" },
+      materialRate: 10,
+    },
+  ]);
+
+  assert.equal(summary.materialCost.amount, 25);
+  assert.notEqual(summary.materialCost.amount, 15);
+});
+
 test("component totals are withheld when applicability or quantities are unresolved", () => {
   const summary = summarizeBoqFinancials([
     {

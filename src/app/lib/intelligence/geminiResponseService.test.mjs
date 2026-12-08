@@ -59,6 +59,41 @@ test("validates structured output against Thapello capabilities and evidence", a
   assert.deepEqual(result.usedEvidenceIds, ["local-response"]);
 });
 
+test("passes verified external sources and internal QS knowledge separately into Gemini", async () => {
+  let requestBody;
+  await generateGeminiResponse({
+    request: "What is a contingency?",
+    localResult: {
+      intent: { intentId: "general-qs-education" },
+      conversationResponse: { message: "No sufficiently specific local entry was found." },
+      knowledgeRetrieval: { entries: [{ id: "internal-a", topic: "QS guidance", definition: "Internal definition" }] },
+      externalResearch: { ok: true, sources: [{
+        title: "Published guidance",
+        publisher: "example.org",
+        url: "https://example.org/contingency",
+        snippet: "Published description",
+        publishedDate: "2026-11-30",
+        retrievedAt: "2026-12-07T00:00:00.000Z",
+        sourceType: "published web source; not independently verified",
+      }] },
+    },
+    apiKey: "server-key",
+    fetchImpl: async (_url, options) => {
+      requestBody = JSON.parse(options.body);
+      return providerResponse(validResponse({ usedEvidenceIds: ["local-response"] }));
+    },
+  });
+  const context = JSON.parse(requestBody.contents[0].parts[0].text).applicationContext;
+  assert.equal(context.knowledgeEntries[0].id, "internal-a");
+  assert.equal(context.externalSources[0].url, "https://example.org/contingency");
+  assert.equal(context.externalSources[0].publisher, "example.org");
+  assert.equal(context.externalSources[0].publishedDate, "2026-11-30");
+  assert.equal(context.externalSources[0].retrievedAt, "2026-12-07T00:00:00.000Z");
+  assert.equal(context.externalSources[0].sourceType, "published web source; not independently verified");
+  assert.ok(context.availableCapabilities.includes("qs-knowledge"));
+  assert.ok(context.availableCapabilities.includes("external-research"));
+});
+
 test("parses the response text without incorporating Gemini thought parts", async () => {
   const result = await generateGeminiResponse({
     request: "Help",
