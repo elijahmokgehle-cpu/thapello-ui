@@ -27,6 +27,7 @@ export function restoreConversationTurns(messages = []) {
         message: message.content,
         followUp: typeof message.followUp === "string" ? message.followUp : null,
         evidenceClass: typeof message.evidenceClass === "string" ? message.evidenceClass : "restored-conversation",
+        modelNotice: typeof message.displayDetails?.modelNotice === "string" ? message.displayDetails.modelNotice : "",
       };
       const details = message.displayDetails;
       if (details && typeof details === "object") {
@@ -34,6 +35,7 @@ export function restoreConversationTurns(messages = []) {
           ...(details.externalResearch ? { externalResearch: details.externalResearch } : {}),
           ...(details.internalKnowledge ? { internalKnowledge: details.internalKnowledge } : {}),
           ...(details.knowledgeRetrieval ? { knowledgeRetrieval: details.knowledgeRetrieval } : {}),
+          ...(Array.isArray(details.modelProvenance) ? { modelProvenance: details.modelProvenance } : {}),
         };
         if (details.guidedPreparation) turn.guidedPreparation = details.guidedPreparation;
       }

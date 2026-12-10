@@ -688,6 +688,11 @@ export default function BOQEditor({
               key={item.id ?? index}
             >
               <td>
+                {item.variationNumber && (
+                  <small className="boq-catalogue-provenance">
+                    Additional item from variation {item.variationNumber}
+                  </small>
+                )}
                 {isPricingRequest(item) && (
                   <div style={{ marginBottom: "8px" }}>
                     <strong>Pricing Request</strong>

@@ -53,6 +53,19 @@ The conversational assistant uses this local boundary for cautious terminology
 and metadata lookup; it does not contain a retrieved corpus of standards,
 legislation, contracts, or market data.
 
+## AI request controls
+
+The authenticated Gemini and Tavily routes reserve usage in the server-only
+Firestore `aiUsageWindows` collection using transactions, so concurrent
+instances share the same per-user limits. Client Firestore access remains
+denied by the existing default-deny rule. Default rolling limits are 20 Gemini
+requests per minute and 300 per day, and 10 Tavily searches per minute and 100
+per day. Deployments can override them with the server-side variables
+`AI_GEMINI_PER_MINUTE_LIMIT`, `AI_GEMINI_PER_DAY_LIMIT`,
+`AI_TAVILY_PER_MINUTE_LIMIT`, and `AI_TAVILY_PER_DAY_LIMIT`; values are capped
+at 1,000. The existing Firebase Admin credentials must permit Firestore
+transactions. No Firebase rules or index change is required.
+
 Project-context continuity, document evidence handling, report previews, and
 acknowledged PDF/Excel delivery are documented in
 [`THAPELLO-V3-PROJECT-UNDERSTANDING-AND-DOCUMENT-GENERATION.md`](./THAPELLO-V3-PROJECT-UNDERSTANDING-AND-DOCUMENT-GENERATION.md).

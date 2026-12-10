@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createInvoiceTransaction, createPaymentTransaction, getPaymentBalances, recordCommercialDecisionTransaction } from "./commercialServerOperations.js";
+import {
+  applyVariationToBoqTransaction,
+  createCommercialRecordTransaction,
+  createInvoiceTransaction,
+  createPaymentTransaction,
+  getPaymentBalances,
+  listCommercialRecordsForOwner,
+  recordCommercialDecisionTransaction,
+} from "./commercialServerOperations.js";
 import { createCommercialRecord } from "./commercialFirestore.js";
 import { buildQuotationSnapshot, buildVariationSnapshot } from "./commercialModel.js";
 
@@ -13,6 +21,7 @@ class MemoryQuery {
   constructor(db, name, filters = [], max = Infinity) { this.db = db; this.name = name; this.filters = filters; this.max = max; }
   where(field, operator, value) { return new MemoryQuery(this.db, this.name, [...this.filters, [field, operator, value]], this.max); }
   limit(max) { return new MemoryQuery(this.db, this.name, this.filters, max); }
+  orderBy() { return this; }
   async get() {
     const docs = [...this.db.records.entries()]
       .filter(([path]) => path.startsWith(`${this.name}/`) && !path.slice(this.name.length + 1).includes("/"))
@@ -28,6 +37,7 @@ class MemoryQuery {
 
 class MemoryDocument {
   constructor(db, name, id) { this.db = db; this.name = name; this.id = id; this.path = `${name}/${id}`; }
+  async get() { return new Snapshot(this.id, this.db.records.get(this.path)); }
 }
 
 class MemoryFirestore {
@@ -127,6 +137,85 @@ test("the browser commercial write helper refuses invoice and payment records", 
   }
 });
 
+test("authenticated project owners can save and retrieve a quotation through server operations", async () => {
+  const db = new MemoryFirestore();
+  db.seed("projects", project.id, { ...project, userId: "user-a" });
+  const number = "QT-2026-AAAAAAAAAAAA";
+  const snapshot = buildQuotationSnapshot({
+    project,
+    manualLines: [{ description: "Concrete", quantity: 2, unit: "m3", unitRate: 100 }],
+    client: { name: "Client" },
+    company,
+    quotationNumber: number,
+  });
+  const saved = await createCommercialRecordTransaction({
+    db,
+    uid: "user-a",
+    input: { projectId: project.id, kind: "quotation", status: "draft", number, snapshot },
+    serverTimestamp,
+  });
+  assert.equal(saved.id, number);
+  assert.equal(db.records.get(`commercialRecords/${number}`).ownerId, "user-a");
+  assert.deepEqual((await listCommercialRecordsForOwner({ db, uid: "user-a", projectId: project.id })).map((record) => record.id), [number]);
+  assert.deepEqual(await listCommercialRecordsForOwner({ db, uid: "user-b" }), []);
+});
+
+test("commercial record creation rejects project access by another owner", async () => {
+  const db = new MemoryFirestore();
+  db.seed("projects", project.id, { ...project, userId: "user-a" });
+  const number = "QT-2026-BBBBBBBBBBBB";
+  const snapshot = buildQuotationSnapshot({
+    project,
+    manualLines: [{ description: "Concrete", quantity: 1, unit: "m3", unitRate: 100 }],
+    client: { name: "Client" },
+    quotationNumber: number,
+  });
+  await assert.rejects(createCommercialRecordTransaction({
+    db,
+    uid: "user-b",
+    input: { projectId: project.id, kind: "quotation", status: "draft", number, snapshot },
+    serverTimestamp,
+  }), /unavailable for this account/);
+  assert.equal(db.records.has(`commercialRecords/${number}`), false);
+  await assert.rejects(listCommercialRecordsForOwner({ db, uid: "user-b", projectId: project.id }), /unavailable for this account/);
+});
+
+test("an approved variation becomes one linked BOQ line without being claimed", async () => {
+  const db = new MemoryFirestore();
+  db.seed("projects", project.id, { ...project, userId: "user-a", boq: [] });
+  const number = "VO-2026-CCCCCCCCCCCC";
+  const snapshot = buildVariationSnapshot({
+    project,
+    description: "Additional concrete",
+    quantity: 3,
+    unit: "m3",
+    unitRate: 120,
+    number,
+  });
+  await createCommercialRecordTransaction({
+    db,
+    uid: "user-a",
+    input: { projectId: project.id, kind: "variation", status: "draft", number, snapshot },
+    serverTimestamp,
+  });
+  db.records.set(`commercialRecords/${number}`, {
+    ...db.records.get(`commercialRecords/${number}`),
+    status: "approved",
+  });
+  const input = { variationId: number };
+  const first = await applyVariationToBoqTransaction({ db, uid: "user-a", input, serverTimestamp });
+  const second = await applyVariationToBoqTransaction({ db, uid: "user-a", input, serverTimestamp });
+  const savedProject = db.records.get(`projects/${project.id}`);
+  const savedVariation = db.records.get(`commercialRecords/${number}`);
+  assert.equal(first.alreadyApplied, false);
+  assert.equal(second.alreadyApplied, true);
+  assert.equal(savedProject.boq.length, 1);
+  assert.equal(savedProject.boq[0].variationId, number);
+  assert.equal(savedProject.boq[0].qty, 3);
+  assert.equal(savedVariation.snapshot.appliedBoqItemId, `variation-${number}`);
+  assert.equal(savedVariation.snapshot.lines[0].certifiedQuantity, undefined);
+});
+
 test("server invoices validate and snapshot user-entered lines, while rejecting unsupported snapshot injection", async () => {
   const db = invoiceDb();
   await assert.rejects(createInvoiceTransaction({
@@ -136,6 +225,19 @@ test("server invoices validate and snapshot user-entered lines, while rejecting 
   assert.equal(invoice.snapshot.lines[0].description, "Concrete");
   assert.equal(invoice.snapshot.lines[0].lineAmount, 100);
   assert.equal(invoice.paidTotalCents, 0);
+});
+
+test("invoice BOQ links are project scoped and preserve the stable source item reference", async () => {
+  const db = invoiceDb();
+  const projectRecord = db.records.get("projects/project-a");
+  db.records.set("projects/project-a", { ...projectRecord, boq: [
+    { id: "boq-concrete", name: "Concrete", unit: "m3", rate: 100 },
+  ] });
+  const line = { description: "Concrete", quantity: 1, unit: "m3", unitRate: 100, sourceItemId: "boq-concrete" };
+  const saved = await createInvoiceTransaction({ db, uid: "user-a", input: invoiceInput({ lines: [line] }), serverTimestamp });
+  assert.equal(saved.snapshot.lines[0].sourceItemId, "boq-concrete");
+  await assert.rejects(createInvoiceTransaction({ db: invoiceDb(), uid: "user-a", input: invoiceInput({ lines: [line] }), serverTimestamp }), /does not belong to this invoice project/);
+  await assert.rejects(createInvoiceTransaction({ db, uid: "user-a", input: invoiceInput({ invoiceNumber: "INV-2026-DDDDDDDDDDDD", lines: [{ ...line, unit: "each" }] }), serverTimestamp }), /must use the BOQ item's unit/);
 });
 
 test("an independent unassigned invoice supports transaction-backed partial payments", async () => {
@@ -349,4 +451,31 @@ test("balance summaries include all owner payments and prefer the server-maintai
     ...historical, projectId: "other-project", snapshot: { invoiceId: "invoice-a", amount: 5 },
   });
   await assert.rejects(getPaymentBalances({ db, uid: "user-a" }), /relationships need review/);
+});
+
+test("invoice snapshots preserve an optional certified-certificate relationship without copying its valuation", async () => {
+  const db = invoiceDb();
+  db.seed("paymentCertificates", "pc-1", { ownerId: "user-a", projectId: "project-a", number: "PC-1", status: "certified", finance: { netAmountPayableCents: 9900 } });
+  await createInvoiceTransaction({ db, uid: "user-a", input: invoiceInput({ certificateId: "pc-1" }), serverTimestamp });
+  const saved = db.records.get("commercialRecords/INV-2026-BBBBBBBBBBBB");
+  assert.equal(saved.snapshot.certificateId, "pc-1");
+  assert.equal(saved.snapshot.certificateNumber, "PC-1");
+  assert.equal(saved.snapshot.finance.total, 100);
+  assert.notEqual(saved.snapshot.finance.total, 99);
+});
+
+test("invoice certificate links reject drafts and certificates from another project", async () => {
+  const db = invoiceDb();
+  db.seed("paymentCertificates", "pc-draft", { ownerId: "user-a", projectId: "project-a", status: "draft" });
+  db.seed("paymentCertificates", "pc-other", { ownerId: "user-a", projectId: "project-b", status: "certified" });
+  await assert.rejects(createInvoiceTransaction({ db, uid: "user-a", input: invoiceInput({ certificateId: "pc-draft" }), serverTimestamp }), { code: "certificate-link-invalid" });
+  await assert.rejects(createInvoiceTransaction({ db, uid: "user-a", input: invoiceInput({ certificateId: "pc-other" }), serverTimestamp }), { code: "project-mismatch" });
+});
+
+test("variation approval is a separate auditable step after client acceptance", async () => {
+  const db = decisionDb({ kind: "variation", status: "accepted", snapshotProjectId: project.id });
+  const result = await recordCommercialDecisionTransaction({ db, uid: "user-a", input: { recordId: "decision-record", decision: "approved", note: "Approval ref AP-1" }, serverTimestamp, now: () => new Date("2026-12-01T00:00:00.000Z") });
+  assert.equal(result.status, "approved");
+  assert.equal(db.records.get("commercialRecords/decision-record").decisionHistory[0].recordedBy, "user-a");
+  await assert.rejects(recordCommercialDecisionTransaction({ db: decisionDb({ kind: "variation", status: "submitted" }), uid: "user-a", input: { recordId: "decision-record", decision: "approved", note: "" }, serverTimestamp }), { code: "invalid-approval-status" });
 });

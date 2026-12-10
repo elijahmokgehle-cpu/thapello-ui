@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import {
   CONVERSATION_MODEL_PROVIDER_STATUS,
   composeConversationalResponse,
+  preserveResponseWhenModelUnavailable,
+  preserveResponseWhenResearchUnavailable,
+  shouldAttemptConversationResearch,
   understandConversationIntent,
 } from "./conversationAssistant.js";
 import { submitConversationRequest } from "./conversationQsService.js";
@@ -115,6 +118,17 @@ test("intent routing covers project, document, cost, risk, source, contract, VE 
       text
     );
   }
+});
+
+test("external research is explicit and ordinary supported QS definitions stay internal", () => {
+  const definition = submitConversationRequest({ text: "What is a Bill of Quantities?" });
+  assert.equal(shouldAttemptConversationResearch(definition.intent, "What is a Bill of Quantities?"), false);
+
+  const explicitPriceSearch = submitConversationRequest({
+    text: "Find current cement prices in practice.",
+  });
+  assert.equal(explicitPriceSearch.intent.resolution, "external-research-request");
+  assert.equal(shouldAttemptConversationResearch(explicitPriceSearch.intent, "Find current cement prices in practice."), true);
 });
 
 test("mixed workflow requests are clarified before either workflow runs", () => {
@@ -292,10 +306,33 @@ test("tender evaluation and current-source requests do not overstate available c
 });
 
 test("provider status remains explicit and no model-generated result is implied", () => {
-  assert.equal(CONVERSATION_MODEL_PROVIDER_STATUS, "not-configured");
+  assert.equal(CONVERSATION_MODEL_PROVIDER_STATUS, "gemini-configurable");
   const result = submitConversationRequest({
     text: "How do I build up a concrete rate?",
   });
   assert.equal(result.conversationResponse.generationMode, "deterministic");
   assert.match(result.conversationResponse.message, /won't add live market prices/i);
+});
+
+test("Tavily failure preserves useful internal guidance and states that no search completed", () => {
+  const fallback = preserveResponseWhenResearchUnavailable({
+    message: "A retention release is recorded separately from a payment.",
+    followUp: "Do you have a saved certificate?",
+    evidenceClass: "general-construction-knowledge",
+  }, "External research could not be completed; no web sources were retrieved.");
+  assert.match(fallback.message, /retention release is recorded separately/i);
+  assert.equal(fallback.researchNotice, "External research could not be completed; no web sources were retrieved.");
+  assert.equal(fallback.followUp, "Do you have a saved certificate?");
+  assert.equal(fallback.evidenceClass, "external-research-unavailable");
+});
+
+test("Gemini fallback retains the local QS answer and explains that no model answer was produced", () => {
+  const fallback = preserveResponseWhenModelUnavailable({
+    message: "The deterministic result is provisional.",
+    evidenceClass: "rate-analysis-provisional",
+  });
+  assert.match(fallback.message, /deterministic result is provisional/i);
+  assert.match(fallback.modelNotice, /model-assisted explanation could not be completed/i);
+  assert.match(fallback.modelNotice, /local QS response remains available/i);
+  assert.equal(fallback.evidenceClass, "rate-analysis-provisional");
 });

@@ -72,6 +72,19 @@ test("Project Brief uses the correct issued project and actual BOQ rows and auth
   assert.ok(model.qualifications.some((value) => /no quantity recorded/.test(value)));
 });
 
+test("Project Brief shows optional descriptions for Other project classifications", () => {
+  const projectSnapshot = {
+    ...issuedSnapshot().projectSnapshot,
+    projectType: "Other",
+    projectTypeOtherDescription: "Public transport facility",
+    constructionMethod: "Other",
+    constructionMethodOtherDescription: "Precast modular panels",
+  };
+  const model = buildProjectBriefModel(issuedSnapshot({ projectSnapshot }));
+  assert.equal(model.project.projectType, "Other: Public transport facility");
+  assert.equal(model.project.constructionMethod, "Other: Precast modular panels");
+});
+
 test("Project Brief refuses draft or mismatched-project data and never invents VAT", () => {
   assert.throws(
     () => buildProjectBriefModel(issuedSnapshot({ version: { id: "draft", number: 4, status: "draft", projectId: "project-1" } })),

@@ -3,6 +3,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { buildBoqExportData } from "./buildBoqExportData.js";
 import { summarizeBoqFinancials } from "./summarizeBoqFinancials.js";
 import { calculateBoqTotals } from "./calculateBoqTotals.js";
+import { projectClassificationLabel } from "./projectPersistence.js";
 
 function xmlEscape(value) {
   return String(value)
@@ -143,22 +144,22 @@ export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "in
   const projectVersion = `${version.exportLabel || (version.status === "issued" ? `Issued version ${version.number}` : `Draft version ${version.number || ""} — not issued`)}${snapshot.exportScopeLabel ? ` · ${snapshot.exportScopeLabel}` : ""}`;
   const metadata = presentation === "external" ? [
     ["Project", project.projectName || "Unnamed project", "Location", project.location || "Not supplied", "Area", project.area ? `${project.area} m²` : "Not supplied"],
-    ["Project type", project.projectType || "Not supplied", "Category", project.buildingCategory || "Not supplied", "Currency", currency],
-    ["Construction method", project.constructionMethod || "Not supplied", "Quality", project.qualityLevel || "Not supplied", "BOQ version", projectVersion],
+    ["Project type", projectClassificationLabel(project.projectType, project.projectTypeOtherDescription) || "Not supplied", "Category", project.buildingCategory || "Not supplied", "Currency", currency],
+    ["Construction method", projectClassificationLabel(project.constructionMethod, project.constructionMethodOtherDescription) || "Not supplied", "Quality", project.qualityLevel || "Not supplied", "BOQ version", projectVersion],
   ] : [
     ["Project", project.projectName || "Unnamed project", "", "Location", project.location || "Not supplied", "", "Area", project.area ? `${project.area} m²` : "Not supplied", ""],
-    ["Project type", project.projectType || "Not supplied", "", "Category", project.buildingCategory || "Not supplied", "", "Currency", currency, ""],
-    ["Construction method", project.constructionMethod || "Not supplied", "", "Quality", project.qualityLevel || "Not supplied", "", "BOQ version", projectVersion, ""],
+    ["Project type", projectClassificationLabel(project.projectType, project.projectTypeOtherDescription) || "Not supplied", "", "Category", project.buildingCategory || "Not supplied", "", "Currency", currency, ""],
+    ["Construction method", projectClassificationLabel(project.constructionMethod, project.constructionMethodOtherDescription) || "Not supplied", "", "Quality", project.qualityLevel || "Not supplied", "", "BOQ version", projectVersion, ""],
   ];
   const headers = presentation === "external"
     ? ["No.", "Item description", "Quantity", "Unit", "Final unit rate", "Line amount"]
-    : ["No.", "Section", "Item description", "Quantity", "Unit", "Notes / assumptions", "Pricing status", "Rate", "Amount", "Material rate (internal)", "Material amount (internal)", "Labour rate (internal)", "Labour amount (internal)", "Other cost rate (internal)", "Other cost amount (internal)"];
+    : ["No.", "Section", "Item description", "Quantity", "Unit", "Notes / assumptions", "Pricing status", "Rate", "Amount", "Margin", "Margin %", "Material rate (internal)", "Material amount (internal)", "Labour rate (internal)", "Labour amount (internal)", "Other cost rate (internal)", "Other cost amount (internal)"];
   const rows = [
     ["BILL OF QUANTITIES"],
     ...metadata,
     headers,
   ];
-  const projectTitleMerges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: presentation === "external" ? 5 : 8 } }];
+  const projectTitleMerges = [{ s: { r: 0, c: 0 }, e: { r: 0, c: presentation === "external" ? 5 : 10 } }];
   if (presentation === "internal") {
     for (let row = 1; row <= 3; row += 1) {
       for (const start of [1, 4, 7]) projectTitleMerges.push({ s: { r: row, c: start }, e: { r: row, c: start + (start === 7 ? 1 : 1) } });
@@ -204,7 +205,9 @@ export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "in
     const labourRate = componentRate("labourRate");
     const otherRate = componentRate("otherCost");
     const row = presentation === "internal"
-      ? [...line, materialRate ?? "", null, labourRate ?? "", null, otherRate ?? "", null]
+      ? [...line, Number.isFinite(item.marginAmount) ? item.marginAmount : "Not available",
+        Number.isFinite(item.marginPercent) ? `${item.marginPercent.toFixed(2)}%` : "Not available",
+        materialRate ?? "", null, labourRate ?? "", null, otherRate ?? "", null]
       : line;
     rows.push(row);
     const rowNumber = rows.length;
@@ -280,6 +283,7 @@ export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "in
   ] : [
     { wch: 6 }, { wch: 25 }, { wch: 52 }, { wch: 14 }, { wch: 12 },
     { wch: 48 }, { wch: 21 }, { wch: 18 }, { wch: 20 },
+    { wch: 16 }, { wch: 12 },
     { wch: 18, hidden: true }, { wch: 18, hidden: true },
     { wch: 18, hidden: true }, { wch: 18, hidden: true },
     { wch: 18, hidden: true }, { wch: 18, hidden: true },
@@ -301,7 +305,7 @@ export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "in
       `IFERROR(VALUE(${quantityColumn}${row})*VALUE(${rateColumn}${row}),"${presentation === "external" ? "Not confirmed" : "Not available"}")`,
       cachedAmount);
     if (presentation === "internal") {
-      [["J", "K", "materialRate"], ["L", "M", "labourRate"], ["N", "O", "otherCost"]]
+      [["L", "M", "materialRate"], ["N", "O", "labourRate"], ["P", "Q", "otherCost"]]
         .forEach(([rateCol, amountCol]) => {
           setFormulaCell(worksheet, `${amountCol}${row}`,
             `IFERROR(VALUE(${quantityColumn}${row})*VALUE(${rateCol}${row}),0)`,
@@ -345,9 +349,9 @@ export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "in
   }
   if (presentation === "internal") {
     const componentSummaries = [
-      ["Total material cost", "K"],
-      ["Total labour cost", "M"],
-      ["Total other cost", "O"],
+      ["Total material cost", "M"],
+      ["Total labour cost", "O"],
+      ["Total other cost", "Q"],
     ];
     for (const [label, column] of componentSummaries) {
       const summary = financialRowByLabel.get(label);
@@ -367,6 +371,7 @@ export function buildProfessionalBoqWorkbook(snapshot = {}, { presentation = "in
     styleByCell[`${presentation === "external" ? "C" : "D"}${row}`] = 7;
     styleByCell[`${presentation === "external" ? "E" : "H"}${row}`] = 8;
     styleByCell[`${presentation === "external" ? "F" : "I"}${row}`] = 8;
+    if (presentation === "internal") styleByCell[`J${row}`] = 8;
   }
   statusStyleByRow.forEach((style, row) => { styleByCell[`G${row}`] = style; });
   summaryRows.forEach((row) => {

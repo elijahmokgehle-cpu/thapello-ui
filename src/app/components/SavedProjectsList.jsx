@@ -1,6 +1,7 @@
 "use client";
 
 import { buildSavedProjectSummary } from "../lib/boq/buildSavedProjectSummary";
+import Link from "next/link";
 
 export default function SavedProjectsList({ projects, archivedProjects = [], openProject, archiveProject, restoreProject, activeProjectId = null }) {
   return (
@@ -27,6 +28,7 @@ export default function SavedProjectsList({ projects, archivedProjects = [], ope
                       : `${project.currency || "R"}${summary.amount.toFixed(2)}`}
                   </strong>
                   <button className="button-quiet" onClick={() => openProject(project)}>Open project <span aria-hidden="true">→</span></button>
+                  <Link className="button-quiet" href={`/projects/${encodeURIComponent(project.id)}/commercial`}>Commercial overview</Link>
                   <button className="button-quiet" type="button" onClick={() => archiveProject?.(project)}>Archive project</button>
                 </div>
               </article>

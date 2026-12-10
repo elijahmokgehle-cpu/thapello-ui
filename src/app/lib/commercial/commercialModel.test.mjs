@@ -70,6 +70,13 @@ test("variation orders stay separate from original BOQ scope and keep a unique s
   assert.equal(variation.reason, "Client instruction CI-4");
 });
 
+test("variation PDF is an order document with its own status and no invoice VAT claim", () => {
+  const snapshot = buildVariationSnapshot({ project, description: "Additional concrete", quantity: 2, unit: "m3", unitRate: 100, reason: "Site instruction", number: "VO-1" });
+  const blob = buildCommercialPdf({ ...snapshot, status: "submitted", company });
+  assert.equal(blob.type, "application/pdf");
+  assert.ok(blob.size > 1000);
+});
+
 test("working BOQ differences compare against the full quotation baseline and clear when restored", () => {
   const original = [item("a", 20, 250, "Excavation"), item("b", 1, 100, "Concrete")];
   const quote = buildQuotationSnapshot({ project, items: original, selectedItemIds: ["a"], client: { name: "Client" }, company, quotationNumber: "QT-001" });

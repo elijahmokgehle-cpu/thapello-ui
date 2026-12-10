@@ -20,7 +20,15 @@ test("restores ordered user and assistant messages as conversation turns", () =>
       role: "assistant",
       content: "I can help.",
       followUp: "Where is the project?",
-      displayDetails: { externalResearch: { sources: [{ title: "Source" }] } },
+      displayDetails: {
+        modelNotice: "The AI request limit was reached; retry later.",
+        modelProvenance: [{ id: "deterministic-result", label: "Based on supplied inputs." }],
+        externalResearch: {
+          ok: true,
+          message: "Published results are not independently verified.",
+          sources: [{ title: "Source", url: "https://example.com/source", retrievedAt: "2026-12-09T12:00:00.000Z" }],
+        },
+      },
     },
     { turnId: "t2", role: "user", content: "It is in Durban." },
   ]);
@@ -28,7 +36,11 @@ test("restores ordered user and assistant messages as conversation turns", () =>
   assert.equal(turns[0].request, "Prepare a BOQ");
   assert.equal(turns[0].conversationResponse.message, "I can help.");
   assert.equal(turns[0].conversationResponse.followUp, "Where is the project?");
+  assert.equal(turns[0].conversationResponse.modelNotice, "The AI request limit was reached; retry later.");
+  assert.equal(turns[0].result.modelProvenance[0].label, "Based on supplied inputs.");
   assert.equal(turns[0].result.externalResearch.sources[0].title, "Source");
+  assert.equal(turns[0].result.externalResearch.sources[0].url, "https://example.com/source");
+  assert.equal(turns[0].result.externalResearch.message, "Published results are not independently verified.");
   assert.equal(turns[1].request, "It is in Durban.");
   assert.equal(turns[1].conversationResponse, undefined);
 });

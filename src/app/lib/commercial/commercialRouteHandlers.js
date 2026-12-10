@@ -1,15 +1,16 @@
+import { readBoundedRequestBody } from "../http/readBoundedRequestBody.js";
+
 const json = (body, status = 200) => Response.json(body, {
   status,
   headers: { "Cache-Control": "no-store" },
 });
 
-async function parseBody(request) {
-  const contentLength = Number(request.headers.get("content-length") || 0);
-  if (contentLength > 20000) return { error: json({ ok: false, code: "request-too-large", message: "The request is too large." }, 413) };
+async function parseBody(request, maximumBytes) {
   let value;
   try {
-    const raw = await request.text();
-    if (!raw || raw.length > 20000) return { error: json({ ok: false, code: "invalid-request", message: "A valid request body is required." }, 413) };
+    const raw = await readBoundedRequestBody(request, maximumBytes);
+    if (raw === null) return { error: json({ ok: false, code: "request-too-large", message: "The request is too large." }, 413) };
+    if (!raw) return { error: json({ ok: false, code: "invalid-request", message: "A valid request body is required." }, 400) };
     value = JSON.parse(raw);
   } catch {
     return { error: json({ ok: false, code: "invalid-request", message: "A valid JSON request body is required." }, 400) };
@@ -20,7 +21,7 @@ async function parseBody(request) {
   return { value };
 }
 
-export function createCommercialPostHandler({ getAuth, getDb, operation, mode }) {
+export function createCommercialPostHandler({ getAuth, getDb, operation, mode, maxBodyBytes = 20000 }) {
   return async function POST(request) {
     const token = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
     if (!token) return json({ ok: false, code: "unauthorized", message: "Sign in to continue." }, 401);
@@ -36,7 +37,7 @@ export function createCommercialPostHandler({ getAuth, getDb, operation, mode })
     catch { return json({ ok: false, code: "unauthorized", message: "Your sign-in has expired. Sign in again." }, 401); }
     if (!identity?.uid) return json({ ok: false, code: "unauthorized", message: "Sign in to continue." }, 401);
 
-    const parsed = await parseBody(request);
+    const parsed = await parseBody(request, maxBodyBytes);
     if (parsed.error) return parsed.error;
     const idempotencyKey = mode === "payment" ? request.headers.get("idempotency-key") : undefined;
     try {
@@ -59,24 +60,31 @@ export function createCommercialPostHandler({ getAuth, getDb, operation, mode })
   };
 }
 
-export function createCommercialGetHandler({ getAuth, getDb, operation }) {
+export function createCommercialGetHandler({
+  getAuth,
+  getDb,
+  operation,
+  responseKey = "balances",
+  configurationMessage = "Commercial balances are not available yet.",
+  failureMessage = "Accurate invoice balances are temporarily unavailable.",
+}) {
   return async function GET(request) {
     const token = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
     if (!token) return json({ ok: false, code: "unauthorized", message: "Sign in to continue." }, 401);
     let auth;
     try { auth = getAuth(); }
-    catch { return json({ ok: false, code: "server-not-configured", message: "Commercial balances are not available yet." }, 503); }
+    catch { return json({ ok: false, code: "server-not-configured", message: configurationMessage }, 503); }
     let identity;
     try { identity = await auth.verifyIdToken(token, true); }
     catch { return json({ ok: false, code: "unauthorized", message: "Your sign-in has expired. Sign in again." }, 401); }
     if (!identity?.uid) return json({ ok: false, code: "unauthorized", message: "Sign in to continue." }, 401);
     try {
-      const balances = await operation({ db: getDb(), uid: identity.uid });
-      return json({ ok: true, balances });
+      const result = await operation({ db: getDb(), uid: identity.uid, request });
+      return json({ ok: true, [responseKey]: result });
     } catch (error) {
       const code = typeof error?.code === "string" ? error.code : "commercial-balances-unavailable";
       console.error("Commercial balance read failed", code);
-      return json({ ok: false, code, message: "Accurate invoice balances are temporarily unavailable." }, 503);
+      return json({ ok: false, code, message: failureMessage }, 503);
     }
   };
 }

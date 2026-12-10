@@ -75,12 +75,12 @@ test("xlsx archive carries explicit styles, widths, wrapped descriptions, four-r
   assert.match(worksheet, /orientation="landscape"/);
   assert.match(worksheet, /fitToWidth="1"/);
   assert.match(workbook, /_xlnm\.Print_Titles/);
-  assert.match(worksheet, /<mergeCell ref="A1:I1"/);
+  assert.match(worksheet, /<mergeCell ref="A1:K1"/);
   assert.match(workbook, /BOQ'!\$1:\$5/);
   assert.match(workbook, /fullCalcOnLoad="1"/);
   assert.match(worksheet, /<c r="D\d+"[^>]*s="7"/);
   assert.match(worksheet, /<c r="H\d+"[^>]*s="8"/);
-  assert.match(worksheet, /min="10"[^>]*hidden="true"/);
+  assert.match(worksheet, /min="12"[^>]*hidden="true"/);
 });
 
 test("internal workbook includes the shared financial summary and 15 percent VAT", () => {
@@ -116,6 +116,7 @@ test("external workbook presents a client BOQ without internal build-ups", () =>
   assert.ok(flat.includes("Total excluding VAT (partial / provisional)"));
   assert.ok(flat.includes("Total VAT (15%) (partial / provisional)"));
   assert.equal(flat.some((value) => value === "Total material cost"), false);
+  assert.equal(values[4].some((header) => /margin/i.test(String(header))), false);
   assert.equal(flat.some((value) => value === "Outstanding items"), false);
   const excludingRow = values.findIndex((row) => String(row[0] || "").startsWith("Total excluding VAT")) + 1;
   const vatRow = values.findIndex((row) => String(row[0] || "").startsWith("Total VAT")) + 1;
@@ -126,7 +127,45 @@ test("external workbook presents a client BOQ without internal build-ups", () =>
   assert.match(workbook.Sheets.BOQ.F6.f, /VALUE\(C6\)\*VALUE\(E6\)/);
   assert.equal(workbook.Sheets.BOQ.F7.v, "Not confirmed");
   assert.match(worksheet, /<pane ySplit="4" topLeftCell="A5"/);
-  assert.doesNotMatch(worksheet, /<mergeCell ref="A1:I1"/);
+  assert.doesNotMatch(worksheet, /<mergeCell ref="A1:K1"/);
+});
+
+test("internal workbook places each line's margin percentage beside its margin amount", () => {
+  const bytes = buildProfessionalBoqWorkbook({
+    ...snapshot(),
+    items: [createBoqItem({
+      id: "margin-line",
+      name: "Margin-bearing work",
+      qty: 2,
+      unit: "m",
+      pricingBasis: "manual",
+      manualRate: 100,
+      marginPercent: 10,
+    })],
+  });
+  const workbook = XLSX.read(bytes, { type: "array" });
+  const values = XLSX.utils.sheet_to_json(workbook.Sheets.BOQ, { header: 1, raw: true, defval: "" });
+  const headers = values[4];
+  assert.equal(headers[9], "Margin");
+  assert.equal(headers[10], "Margin %");
+  assert.equal(values[6][9], 11.11111111111111);
+  assert.equal(values[6][10], "10.00%");
+});
+
+test("workbook project metadata includes optional descriptions for Other selections", () => {
+  const workbook = XLSX.read(buildProfessionalBoqWorkbook({
+    ...snapshot(),
+    projectSnapshot: {
+      ...snapshot().projectSnapshot,
+      projectType: "Other",
+      projectTypeOtherDescription: "Public transport facility",
+      constructionMethod: "Other",
+      constructionMethodOtherDescription: "Precast modular panels",
+    },
+  }), { type: "array" });
+  const values = XLSX.utils.sheet_to_json(workbook.Sheets.BOQ, { header: 1, raw: true, defval: "" });
+  assert.ok(values.flat().includes("Other: Public transport facility"));
+  assert.ok(values.flat().includes("Other: Precast modular panels"));
 });
 
 test("internal formulas total only actual material, labour, and other component inputs", () => {
@@ -148,14 +187,14 @@ test("internal formulas total only actual material, labour, and other component 
   }];
   const workbook = XLSX.read(buildProfessionalBoqWorkbook(data), { type: "array" });
   const sheet = workbook.Sheets.BOQ;
-  assert.equal(sheet.K7.f, "IFERROR(VALUE(D7)*VALUE(J7),0)");
   assert.equal(sheet.M7.f, "IFERROR(VALUE(D7)*VALUE(L7),0)");
   assert.equal(sheet.O7.f, "IFERROR(VALUE(D7)*VALUE(N7),0)");
+  assert.equal(sheet.Q7.f, "IFERROR(VALUE(D7)*VALUE(P7),0)");
   const values = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "" });
   for (const [label, column, amount] of [
-    ["Total material cost", "K", 200],
-    ["Total labour cost", "M", 50],
-    ["Total other cost", "O", 20],
+    ["Total material cost", "M", 200],
+    ["Total labour cost", "O", 50],
+    ["Total other cost", "Q", 20],
   ]) {
     const row = values.findIndex((entry) => entry[2] === label) + 1;
     assert.equal(sheet[`I${row}`].f, `SUM(${column}7)`);
@@ -190,14 +229,14 @@ test("internal category formulas sum quantity-extended amounts across BOQ lines"
   const workbook = XLSX.read(buildProfessionalBoqWorkbook(data), { type: "array" });
   const sheet = workbook.Sheets.BOQ;
 
-  assert.equal(sheet.K7.f, "IFERROR(VALUE(D7)*VALUE(J7),0)");
-  assert.equal(sheet.K7.v, 5);
-  assert.equal(sheet.K8.f, "IFERROR(VALUE(D8)*VALUE(J8),0)");
-  assert.equal(sheet.K8.v, 20);
+  assert.equal(sheet.M7.f, "IFERROR(VALUE(D7)*VALUE(L7),0)");
+  assert.equal(sheet.M7.v, 5);
+  assert.equal(sheet.M8.f, "IFERROR(VALUE(D8)*VALUE(L8),0)");
+  assert.equal(sheet.M8.v, 20);
   const values = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "" });
   const materialSummaryRow = values.findIndex((row) => row[2] === "Total material cost") + 1;
 
-  assert.equal(sheet[`I${materialSummaryRow}`].f, "SUM(K7,K8)");
+  assert.equal(sheet[`I${materialSummaryRow}`].f, "SUM(M7,M8)");
   assert.equal(sheet[`I${materialSummaryRow}`].v, 25);
 });
 

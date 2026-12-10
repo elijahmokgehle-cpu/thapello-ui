@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -10,6 +10,11 @@ import useAuth from "../lib/useAuth";
 import { restoreProjectRecord } from "../lib/boq/projectPersistence";
 import { calculateBoqTotals } from "../lib/boq/calculateBoqTotals";
 import { buildCommercialPdf, buildCommercialWorkbook } from "../lib/commercial/buildCommercialDocuments";
+import {
+  applyVariationToProject,
+  loadCommercialRecords,
+  saveCommercialRecord,
+} from "../lib/commercial/commercialApi.js";
 import {
   buildQuotationSnapshot,
   buildVariationSnapshot,
@@ -21,10 +26,9 @@ import {
   summarizeQuotationTotals,
 } from "../lib/commercial/commercialModel";
 import {
-  createChangeRecord,
   createCommercialNumber,
-  createCommercialRecord,
   dismissCommercialChange,
+  newCommercialChangeId,
   restoreCommercialChange,
   saveCompanyProfile,
   updateCommercialStatus,
@@ -55,10 +59,10 @@ function download(blob, filename) {
   link.click();
   URL.revokeObjectURL(href);
 }
-function downloadRecord(record, format) {
-  const snapshot = record.snapshot;
+function downloadRecord(record, format, company = {}) {
+  const snapshot = { ...record.snapshot, status: record.status, company };
   if (format === "pdf") download(buildCommercialPdf(snapshot), `${record.number}.pdf`);
-  else download(new Blob([buildCommercialWorkbook(snapshot)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `${record.number}.xlsx`);
+  else if (record.kind !== "variation") download(new Blob([buildCommercialWorkbook(snapshot)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `${record.number}.xlsx`);
 }
 function canRestoreChange(record) {
   const snapshot = record.snapshot || {};
@@ -83,6 +87,7 @@ export default function CommercialPage() {
   const { user, loading: authLoading } = useAuth();
   const [projects, setProjects] = useState([]);
   const [records, setRecords] = useState([]);
+  const [paymentCertificates, setPaymentCertificates] = useState([]);
   const [profile, setProfile] = useState({});
   const [profileLogo, setProfileLogo] = useState("");
   const [loading, setLoading] = useState(true);
@@ -102,11 +107,12 @@ export default function CommercialPage() {
   const [variationForm, setVariationForm] = useState({ description: "", unit: "", quantity: "", unitRate: "", reason: "" });
   const [variationSourceItemId, setVariationSourceItemId] = useState("");
   const [invoiceQuoteId, setInvoiceQuoteId] = useState("");
+  const [invoiceCertificateId, setInvoiceCertificateId] = useState("");
   const [selectedInvoiceVariations, setSelectedInvoiceVariations] = useState([]);
   const [invoiceDate, setInvoiceDate] = useState(today());
   const [dueDate, setDueDate] = useState("");
   const [invoiceClient, setInvoiceClient] = useState({ name: "", contact: "", email: "", telephone: "", address: "" });
-  const [invoiceLines, setInvoiceLines] = useState([{ description: "", quantity: "1", unit: "", unitRate: "" }]);
+  const [invoiceLines, setInvoiceLines] = useState([{ sourceItemId: "", description: "", quantity: "1", unit: "", unitRate: "" }]);
   const [invoiceVatRate, setInvoiceVatRate] = useState("15");
   const [invoicePaymentTerms, setInvoicePaymentTerms] = useState("");
   const [quotationLayout, setQuotationLayout] = useState(COMMERCIAL_LAYOUTS[0].id);
@@ -118,6 +124,7 @@ export default function CommercialPage() {
   const [recordProjectFilter, setRecordProjectFilter] = useState("all");
   const changeCreationRef = useRef(new Set());
   const paymentAttemptRef = useRef(null);
+  const deepLinkRef = useRef("");
 
   useEffect(() => { if (!authLoading && !user) router.replace("/login"); }, [authLoading, user, router]);
 
@@ -130,10 +137,9 @@ export default function CommercialPage() {
     }
     try {
       const projectQuery = query(collection(db, "projects"), where("userId", "==", userId), orderBy("timestamp", "desc"), limit(100));
-      const recordQuery = query(collection(db, "commercialRecords"), where("ownerId", "==", userId), orderBy("updatedAt", "desc"), limit(300));
-      const [projectSnapshot, recordSnapshot, profileSnapshot] = await Promise.all([
+      const [projectSnapshot, loadedRecords, profileSnapshot] = await Promise.all([
         readWithContext("saved projects", () => getDocs(projectQuery)),
-        readWithContext("commercial records", () => getDocs(recordQuery)),
+        readWithContext("commercial records", () => loadCommercialRecords(user)),
         readWithContext("company profile", () => getDoc(doc(db, "companyProfiles", userId))),
       ]);
       setProjects(projectSnapshot.docs.map((entry) => ({ id: entry.id, ...restoreProjectRecord(entry.data()) })));
@@ -148,9 +154,8 @@ export default function CommercialPage() {
       } catch {
         setPaymentBalanceWarning("Accurate legacy invoice balances are temporarily unavailable. Payment amounts are still checked against the server before recording.");
       }
-      setRecords(recordSnapshot.docs.map((entry) => {
-        const record = { id: entry.id, ...entry.data() };
-        const balance = balances[entry.id];
+      setRecords(loadedRecords.map((record) => {
+        const balance = balances[record.id];
         return record.kind === "invoice" && balance
           ? { ...record, paidTotalCents: balance.paidTotalCents }
           : record;
@@ -171,6 +176,34 @@ export default function CommercialPage() {
 
   useEffect(() => { void Promise.resolve().then(loadData); }, [loadData]);
 
+  useEffect(() => {
+    if (!projects.length || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const projectId = params.get("projectId") || "";
+    const requestedArea = params.get("area") || "overview";
+    const key = `${projectId}:${requestedArea}`;
+    if (!projectId || deepLinkRef.current === key || !projects.some((entry) => entry.id === projectId)) return;
+    deepLinkRef.current = key;
+    startTransition(() => {
+      setSelectedProjectId(projectId);
+      setReportProjectId(projectId);
+      if (["overview", "quotations", "variations", "invoices", "payments"].includes(requestedArea)) setArea(requestedArea);
+    });
+  }, [projects]);
+
+  useEffect(() => {
+    let active = true;
+    async function loadCertificates() {
+      if (!userId || !selectedProjectId) { setPaymentCertificates([]); return; }
+      try {
+        const snapshot = await getDocs(query(collection(db, "paymentCertificates"), where("ownerId", "==", userId), where("projectId", "==", selectedProjectId), orderBy("sequence", "desc")));
+        if (active) setPaymentCertificates(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() })));
+      } catch { if (active) setPaymentCertificates([]); }
+    }
+    void loadCertificates();
+    return () => { active = false; };
+  }, [userId, selectedProjectId]);
+
   const selectedProject = projects.find((project) => project.id === selectedProjectId) || null;
   const selectedProjectItems = selectedProject?.boq || [];
   const allRecords = useMemo(() => records, [records]);
@@ -189,13 +222,21 @@ export default function CommercialPage() {
       for (const change of compareQuotationBaseline(project.boq || [], quote.snapshot)) {
         if (known.has(change.key) || changeCreationRef.current.has(change.key)) continue;
         changeCreationRef.current.add(change.key);
-        createChangeRecord(db, userId, quote.projectId, { ...change, quotationId: quote.id, quotationNumber: quote.number, baseline: quote.snapshot?.boqBaseline || [] })
+        const recordId = newCommercialChangeId(userId, change.key);
+        saveCommercialRecord(user, {
+          recordId,
+          projectId: quote.projectId,
+          kind: "change",
+          status: "observed",
+          number: recordId,
+          snapshot: { ...change, quotationId: quote.id, quotationNumber: quote.number, baseline: quote.snapshot?.boqBaseline || [] },
+        })
           .then(loadData)
           .catch(() => setError("A BOQ change was detected but its audit record could not be saved. Refresh and retry."))
           .finally(() => changeCreationRef.current.delete(change.key));
       }
     }
-  }, [userId, projects, records, quotations, loadData]);
+  }, [user, userId, projects, records, quotations, loadData]);
 
   const mutate = async (operation, successMessage) => {
     setWorking(true); setError(""); setNotice("");
@@ -238,16 +279,16 @@ export default function CommercialPage() {
       quotationNumber: number,
       layoutId: quotationLayout,
     });
-    const record = await createCommercialRecord(db, userId, { projectId: selectedProject?.id || "", kind: "quotation", status: "draft", snapshot, number });
-    setActiveQuoteId(record.id);
+    const result = await saveCommercialRecord(user, { projectId: selectedProject?.id || "", kind: "quotation", status: "draft", snapshot, number });
+    setActiveQuoteId(result.recordId);
     setNotice(`Draft ${number} saved. Review the preview and issue it when ready.`);
   });
 
   const saveVariation = () => mutate(async () => {
     const number = createCommercialNumber("VO");
-    const sourceItem = selectedProjectItems.find((item) => String(item.id) === variationSourceItemId);
-    const snapshot = buildVariationSnapshot({ project: selectedProject || {}, item: sourceItem, description: variationForm.description, quantity: variationForm.quantity, unit: variationForm.unit, unitRate: variationForm.unitRate, reason: variationForm.reason, number });
-    await createCommercialRecord(db, userId, { projectId: selectedProject?.id || "", kind: "variation", status: "draft", snapshot, number });
+    const sourceItem = selectedProjectItems.find((item) => item.id === variationSourceItemId);
+    const snapshot = buildVariationSnapshot({ project: selectedProject || {}, item: sourceItem, sourceItemId: variationSourceItemId, description: variationForm.description, quantity: variationForm.quantity, unit: variationForm.unit, unitRate: variationForm.unitRate, reason: variationForm.reason, number });
+    await saveCommercialRecord(user, { projectId: selectedProject?.id || "", kind: "variation", status: "draft", snapshot, number });
     setVariationForm({ description: "", unit: "", quantity: "", unitRate: "", reason: "" });
   }, "Variation order saved as a draft. It has not been approved.");
 
@@ -262,6 +303,7 @@ export default function CommercialPage() {
       body: JSON.stringify({
         projectId: selectedProjectId || quote?.projectId || "",
         quotationId: quote?.id || "",
+        certificateId: invoiceCertificateId || "",
         variationIds: selectedInvoiceVariations,
         invoiceNumber: number,
         invoiceDate,
@@ -342,10 +384,12 @@ export default function CommercialPage() {
   }, "Payment recorded.");
 
   const markStatus = (record, status) => {
-    if (!["accepted", "rejected"].includes(status)) {
+    if (!["accepted", "rejected", "approved"].includes(status)) {
       return mutate(() => updateCommercialStatus(db, userId, record, status), `${record.number} marked ${status}.`);
     }
-    const note = window.prompt("Record the client reference or supporting note for the decision you received (optional). Thapello records your entry but does not independently verify the client's identity or signature.", "");
+    const note = window.prompt(status === "approved"
+      ? "Record the internal approval reference for applying this accepted variation to the contract value."
+      : "Record the client reference or supporting note for the decision you received (optional). Thapello records your entry but does not independently verify the client's identity or signature.", "");
     if (note === null) return;
     return mutate(async () => {
       const idToken = await user.getIdToken();
@@ -356,9 +400,15 @@ export default function CommercialPage() {
       });
       const result = await response.json().catch(() => null);
       if (!response.ok || !result?.ok) throw new Error(result?.message || "The client decision could not be recorded.");
-    }, `${record.number}: client ${status} recorded under your account.`);
+    }, status === "approved" ? `${record.number}: approved for contract value under your account.` : `${record.number}: client ${status} recorded under your account.`);
   };
   const dismissChange = (record) => mutate(() => dismissCommercialChange(db, userId, record), "Change notice dismissed. The audit record remains.");
+  const applyVariation = (record) => mutate(async () => {
+    const result = await applyVariationToProject(user, record.id);
+    setNotice(result.alreadyApplied
+      ? `${record.number} is already linked to BOQ item ${result.boqItemId}.`
+      : `${record.number} was added to the project BOQ as item ${result.boqItemId}. It has not been claimed or certified.`);
+  });
   const restoreChange = (record) => {
     if (!window.confirm(`Restore the original values for “${record.snapshot?.description || "this BOQ line"}”? Other BOQ rows will remain unchanged.`)) return;
     return mutate(() => restoreCommercialChange(db, userId, record), "Original values restored for this BOQ line.");
@@ -374,7 +424,7 @@ export default function CommercialPage() {
   const saveReport = () => mutate(async () => {
     const number = createCommercialNumber("CR");
     const snapshot = buildCommercialReportSnapshot({ records: allRecords, projects, payments, company: { ...profile, logoDataUrl: profileLogo }, layoutId: reportLayout, projectId: reportProjectId, reportNumber: number });
-    await createCommercialRecord(db, userId, { projectId: reportProjectId, kind: "report", status: "saved", snapshot, number });
+    await saveCommercialRecord(user, { projectId: reportProjectId, kind: "report", status: "saved", snapshot, number });
   }, "Commercial report saved to your register. Export it from the record table.");
   const totals = allRecords.reduce((result, record) => {
     const project = record.projectId || "Unassigned";
@@ -400,7 +450,7 @@ export default function CommercialPage() {
   return <main className="commercial-page">
     <header className="commercial-header">
       <div><Link href="/" className="commercial-back">← Project workspace</Link><span className="section-kicker">Thapello / Commercial</span><h1>Commercial workspace</h1><p>Prepare client documents, record decisions and track money using your saved project and BOQ records.</p></div>
-      <div className="commercial-header__actions"><button className="button-secondary" type="button" onClick={loadData}>Refresh records</button><button className="button-secondary" type="button" onClick={() => import("../lib/auth").then(({ logoutUser }) => logoutUser())}>Log out</button></div>
+      <div className="commercial-header__actions"><Link href="/cost-reporting" className="app-header__commercial-link">Cost Reporting</Link><Link href="/payment-certificates" className="app-header__commercial-link">Payment Certificates</Link><button className="button-secondary" type="button" onClick={loadData}>Refresh records</button><button className="button-secondary" type="button" onClick={() => import("../lib/auth").then(({ logoutUser }) => logoutUser())}>Log out</button></div>
     </header>
     {error && <p className="commercial-message commercial-message--error" role="alert">{error}</p>}
     {notice && <p className="commercial-message" role="status">{notice}</p>}
@@ -424,12 +474,13 @@ export default function CommercialPage() {
 
     {area === "quotations" && <div className="commercial-columns">
       <section className="commercial-panel"><h2>Prepare a client quotation</h2>
-        <label>Originating saved project<select value={selectedProjectId} onChange={(event) => { const id = event.target.value; const project = projects.find((entry) => entry.id === id); setSelectedProjectId(id); setSelectedBoqIds((project?.boq || []).map((item, index) => String(item.id ?? `index:${index}`))); setSelectedVariationIds([]); }}><option value="">Choose a project</option>{projects.map((project) => <option value={project.id} key={project.id}>{project.projectName || "Unnamed project"}{project.archivedAt ? " (archived)" : ""}</option>)}</select></label>
+        <label>Originating saved project<select value={selectedProjectId} onChange={(event) => { const id = event.target.value; const project = projects.find((entry) => entry.id === id); setSelectedProjectId(id); setVariationSourceItemId(""); setInvoiceCertificateId(""); setSelectedBoqIds((project?.boq || []).map((item) => item.id).filter((itemId) => typeof itemId === "string")); setSelectedVariationIds([]); }}><option value="">Choose a project</option>{projects.map((project) => <option value={project.id} key={project.id}>{project.projectName || "Unnamed project"}{project.archivedAt ? " (archived)" : ""}</option>)}</select></label>
+        {selectedProject?.boq?.some((item) => !item.id) && <p role="status">Some BOQ lines have no permanent identifiers. Save the project in the QS workspace before linking those lines to commercial records.</p>}
         {!selectedProject && <p>No project is linked. Add quotation lines manually below, or select a saved project to use its BOQ.</p>}
         {selectedProject && <>
           <h3>Select BOQ lines or section</h3>
-          <div className="commercial-line-select">{selectedProjectItems.map((item, index) => { const id = String(item.id ?? `index:${index}`); const pricing = calculateBoqTotals([item]).items[0]; const checked = selectedBoqIds.includes(id); return <div className="commercial-line-select__row" key={id}>
-            <label className="commercial-check"><input type="checkbox" checked={checked} onChange={(event) => setSelectedBoqIds((current) => event.target.checked ? [...new Set([...current, id])] : current.filter((entry) => entry !== id))} />{item.section || "Unassigned"}: {item.name || `Item ${index + 1}`}</label>
+          <div className="commercial-line-select">{selectedProjectItems.map((item, index) => { const id = item.id; const pricing = calculateBoqTotals([item]).items[0]; const checked = Boolean(id) && selectedBoqIds.includes(id); return <div className="commercial-line-select__row" key={id || `legacy-${index}`}>
+            <label className="commercial-check"><input type="checkbox" disabled={!id} checked={checked} onChange={(event) => setSelectedBoqIds((current) => event.target.checked ? [...new Set([...current, id])] : current.filter((entry) => entry !== id))} />{item.section || "Unassigned"}: {item.name || `Item ${index + 1}`}{!id && " (save project to link)"}</label>
             {checked && <div className="commercial-line-edit"><input aria-label={`Quotation quantity for ${item.name}`} type="number" min="0" step="any" placeholder={`Qty ${item.qty ?? ""}`} value={lineEdits[id]?.quantity ?? item.qty ?? ""} onChange={(event) => setLineEdits((current) => ({ ...current, [id]: { ...current[id], quantity: event.target.value } }))} /><span>{item.unit}</span><input aria-label={`Quotation unit rate for ${item.name}`} type="number" min="0" step="any" placeholder={`Rate ${pricing.rate ?? ""}`} value={lineEdits[id]?.unitRate ?? pricing.rate ?? ""} onChange={(event) => setLineEdits((current) => ({ ...current, [id]: { ...current[id], unitRate: event.target.value } }))} /></div>}
           </div>; })}</div>
           {currentVariations.length > 0 && <fieldset><legend>Choose variation orders to include</legend><p>Selection includes a variation in this quotation draft; it does not record client acceptance.</p>{currentVariations.map((record) => <label className="commercial-check" key={record.id}><input type="checkbox" disabled={record.status === "rejected"} checked={selectedVariationIds.includes(record.id)} onChange={(event) => setSelectedVariationIds((current) => event.target.checked ? [...current, record.id] : current.filter((id) => id !== record.id))} />{record.number} · {record.snapshot?.lines?.[0]?.description} · Status: {record.status}</label>)}</fieldset>}
@@ -444,34 +495,35 @@ export default function CommercialPage() {
         <button className="button-primary" type="button" disabled={working} onClick={saveQuotation}>{working ? "Saving…" : "Save draft and preview"}</button>
       </section>
       <section className="commercial-panel"><h2>Quotation register</h2>
-        {preview && <DocumentPreview record={preview} onDownload={downloadRecord} onStatus={markStatus} working={working} />}
-        <RecordTable records={quotations} projects={projects} payments={payments} onDownload={downloadRecord} onStatus={markStatus} working={working} />
+        {preview && <DocumentPreview record={preview} onDownload={(record, format) => downloadRecord(record, format, { ...profile, logoDataUrl: profileLogo })} onStatus={markStatus} working={working} />}
+        <RecordTable records={quotations} projects={projects} payments={payments} onDownload={(record, format) => downloadRecord(record, format, { ...profile, logoDataUrl: profileLogo })} onStatus={markStatus} working={working} />
       </section>
     </div>}
 
     {area === "variations" && <div className="commercial-columns">
-      <section className="commercial-panel"><h2>Record a variation order</h2><p>A variation is separate scope. Creating it does not approve it or alter the original BOQ line.</p><label>Project (optional)<select value={selectedProjectId} onChange={(event) => setSelectedProjectId(event.target.value)}><option value="">No project link</option>{projects.map((project) => <option value={project.id} key={project.id}>{project.projectName}{project.archivedAt ? " (archived)" : ""}</option>)}</select></label>
-        {selectedProject && <label>Related BOQ item (optional)<select value={variationSourceItemId} onChange={(event) => { setVariationSourceItemId(event.target.value); const item = selectedProjectItems.find((entry) => String(entry.id) === event.target.value); if (item) setVariationForm((v) => ({ ...v, description: `Additional ${item.name || "work"}`, unit: item.unit || "", unitRate: Number.isFinite(item.rate) ? String(item.rate) : "" })); }}><option value="">No direct item link</option>{selectedProjectItems.map((item, index) => <option key={item.id || index} value={item.id}>{item.name || `Item ${index + 1}`}</option>)}</select></label>}
+      <section className="commercial-panel"><h2>Record a variation order</h2><p>A variation is separate scope. Creating it does not approve it or alter the original BOQ line.</p><label>Project (optional)<select value={selectedProjectId} onChange={(event) => { setSelectedProjectId(event.target.value); setVariationSourceItemId(""); setInvoiceCertificateId(""); }}><option value="">No project link</option>{projects.map((project) => <option value={project.id} key={project.id}>{project.projectName}{project.archivedAt ? " (archived)" : ""}</option>)}</select></label>
+        {selectedProject && <label>Related BOQ item (optional)<select value={variationSourceItemId} onChange={(event) => { setVariationSourceItemId(event.target.value); const item = selectedProjectItems.find((entry) => entry.id === event.target.value); if (item) setVariationForm((v) => ({ ...v, description: `Additional ${item.name || "work"}`, unit: item.unit || "", unitRate: Number.isFinite(item.rate) ? String(item.rate) : "" })); }}><option value="">No direct item link</option>{selectedProjectItems.filter((item) => item.id).map((item, index) => <option key={item.id} value={item.id}>{item.name || `Item ${index + 1}`} · {item.unit || "unit not set"}</option>)}</select></label>}
         {[["description", "Description"], ["unit", "Unit"], ["quantity", "Quantity"], ["unitRate", "Client-facing unit rate"], ["reason", "Reason / instruction reference"]].map(([key, label]) => <label key={key}>{label}<input value={variationForm[key]} type={["quantity", "unitRate"].includes(key) ? "number" : "text"} min="0" step="any" onChange={(event) => setVariationForm((v) => ({ ...v, [key]: event.target.value }))} /></label>)}
         <button className="button-primary" type="button" disabled={working} onClick={saveVariation}>Save variation as draft</button>
       </section>
-      <section className="commercial-panel"><h2>Variation register</h2><RecordTable records={variations} projects={projects} payments={payments} onStatus={markStatus} working={working} /></section>
+      <section className="commercial-panel"><h2>Variation register</h2><RecordTable records={variations} projects={projects} payments={payments} onDownload={(record, format) => downloadRecord(record, format, { ...profile, logoDataUrl: profileLogo })} onStatus={markStatus} onApplyVariation={applyVariation} working={working} /></section>
     </div>}
 
     {area === "invoices" && <div className="commercial-columns">
-      <section className="commercial-panel"><h2>Prepare an invoice</h2><p>Enter the commercial details and line items. Links to a project, quotation or variation are optional; Thapello records the information you provide.</p>
-        <label>Related project (optional)<select value={selectedProjectId} onChange={(event) => setSelectedProjectId(event.target.value)}><option value="">No project link</option>{projects.map((project) => <option value={project.id} key={project.id}>{project.projectName || "Unnamed project"}{project.archivedAt ? " (archived)" : ""}</option>)}</select></label>
-        <label>Related quotation (optional)<select value={invoiceQuoteId} onChange={(event) => { const id = event.target.value; const quote = quotations.find((record) => record.id === id); setInvoiceQuoteId(id); if (quote?.projectId) setSelectedProjectId(quote.projectId); if (quote?.snapshot?.client) setInvoiceClient({ name: quote.snapshot.client.name || "", contact: quote.snapshot.client.contact || "", email: quote.snapshot.client.email || "", telephone: quote.snapshot.client.telephone || "", address: quote.snapshot.client.address || "" }); }}><option value="">No quotation link</option>{quotations.map((quote) => <option key={quote.id} value={quote.id}>{quote.number} · {quote.status} · {quote.snapshot?.client?.name}</option>)}</select></label>
+      <section className="commercial-panel"><h2>Prepare an invoice</h2><p>Enter the commercial details and line items. A certificate link records traceability only; it does not copy the certificate total or imply that the invoice equals the certified value.</p>
+        <label>Related project (optional)<select value={selectedProjectId} onChange={(event) => { setSelectedProjectId(event.target.value); setInvoiceCertificateId(""); setInvoiceLines((current) => current.map((line) => ({ ...line, sourceItemId: "" }))); }}><option value="">No project link</option>{projects.map((project) => <option value={project.id} key={project.id}>{project.projectName || "Unnamed project"}{project.archivedAt ? " (archived)" : ""}</option>)}</select></label>
+        <label>Related quotation (optional)<select value={invoiceQuoteId} onChange={(event) => { const id = event.target.value; const quote = quotations.find((record) => record.id === id); setInvoiceQuoteId(id); if (quote?.projectId) { setSelectedProjectId(quote.projectId); setInvoiceCertificateId(""); } if (quote?.snapshot?.client) setInvoiceClient({ name: quote.snapshot.client.name || "", contact: quote.snapshot.client.contact || "", email: quote.snapshot.client.email || "", telephone: quote.snapshot.client.telephone || "", address: quote.snapshot.client.address || "" }); }}><option value="">No quotation link</option>{quotations.map((quote) => <option key={quote.id} value={quote.id}>{quote.number} · {quote.status} · {quote.snapshot?.client?.name}</option>)}</select></label>
+        <label>Related certified Payment Certificate (optional)<select value={invoiceCertificateId} onChange={(event) => setInvoiceCertificateId(event.target.value)}><option value="">No certificate link</option>{paymentCertificates.filter((certificate) => certificate.status === "certified").map((certificate) => <option key={certificate.id} value={certificate.id}>{certificate.number} · {certificate.valuationDate} · {certificate.status}</option>)}</select></label>
         <fieldset><legend>Client details</legend><div className="commercial-form-grid">{[["name", "Client name"], ["contact", "Contact person"], ["email", "Email"], ["telephone", "Telephone"], ["address", "Client address"]].map(([key, label]) => <label key={key}>{label}{key === "address" ? <textarea value={invoiceClient[key]} onChange={(event) => setInvoiceClient((value) => ({ ...value, [key]: event.target.value }))} /> : <input value={invoiceClient[key]} onChange={(event) => setInvoiceClient((value) => ({ ...value, [key]: event.target.value }))} />}</label>)}</div></fieldset>
-        <h3>Invoice lines</h3>{invoiceLines.map((line, index) => <div className="commercial-line-edit commercial-invoice-line" key={index}><input aria-label={`Invoice description ${index + 1}`} placeholder="Description" value={line.description} onChange={(event) => setInvoiceLines((current) => current.map((entry, row) => row === index ? { ...entry, description: event.target.value } : entry))} /><input aria-label={`Invoice quantity ${index + 1}`} type="number" min="0" step="any" placeholder="Qty" value={line.quantity} onChange={(event) => setInvoiceLines((current) => current.map((entry, row) => row === index ? { ...entry, quantity: event.target.value } : entry))} /><input aria-label={`Invoice unit ${index + 1}`} placeholder="Unit" value={line.unit} onChange={(event) => setInvoiceLines((current) => current.map((entry, row) => row === index ? { ...entry, unit: event.target.value } : entry))} /><input aria-label={`Invoice rate ${index + 1}`} type="number" min="0" step="any" placeholder="Unit rate" value={line.unitRate} onChange={(event) => setInvoiceLines((current) => current.map((entry, row) => row === index ? { ...entry, unitRate: event.target.value } : entry))} /><button type="button" className="button-quiet" disabled={invoiceLines.length < 2} onClick={() => setInvoiceLines((current) => current.filter((_, row) => row !== index))}>Remove line</button></div>)}
-        <button type="button" className="button-secondary" onClick={() => setInvoiceLines((current) => [...current, { description: "", quantity: "1", unit: "", unitRate: "" }])}>Add line</button>
+        <h3>Invoice lines</h3>{invoiceLines.map((line, index) => <div className="commercial-line-edit commercial-invoice-line" key={index}>{selectedProjectItems.length > 0 && <select aria-label={`Link invoice line ${index + 1} to BOQ item`} value={line.sourceItemId || ""} onChange={(event) => { const sourceItemId = event.target.value; const itemIndex = selectedProjectItems.findIndex((item, itemRow) => item.id === sourceItemId); const item = selectedProjectItems[itemIndex]; setInvoiceLines((current) => current.map((entry, row) => row === index ? { ...entry, sourceItemId, ...(item ? { description: item.name || entry.description, unit: item.unit || entry.unit, unitRate: String(item.rate ?? item.manualRate ?? entry.unitRate) } : {}) } : entry)); }}><option value="">No BOQ link</option>{selectedProjectItems.filter((item) => item.id).map((item, itemRow) => <option key={item.id} value={item.id}>{item.name || `BOQ item ${itemRow + 1}`}</option>)}</select>}<input aria-label={`Invoice description ${index + 1}`} placeholder="Description" value={line.description} onChange={(event) => setInvoiceLines((current) => current.map((entry, row) => row === index ? { ...entry, description: event.target.value } : entry))} /><input aria-label={`Invoice quantity ${index + 1}`} type="number" min="0" step="any" placeholder="Qty" value={line.quantity} onChange={(event) => setInvoiceLines((current) => current.map((entry, row) => row === index ? { ...entry, quantity: event.target.value } : entry))} /><input aria-label={`Invoice unit ${index + 1}`} placeholder="Unit" value={line.unit} onChange={(event) => setInvoiceLines((current) => current.map((entry, row) => row === index ? { ...entry, unit: event.target.value } : entry))} /><input aria-label={`Invoice rate ${index + 1}`} type="number" min="0" step="any" placeholder="Unit rate" value={line.unitRate} onChange={(event) => setInvoiceLines((current) => current.map((entry, row) => row === index ? { ...entry, unitRate: event.target.value } : entry))} /><button type="button" className="button-quiet" disabled={invoiceLines.length < 2} onClick={() => setInvoiceLines((current) => current.filter((_, row) => row !== index))}>Remove line</button></div>)}
+        <button type="button" className="button-secondary" onClick={() => setInvoiceLines((current) => [...current, { sourceItemId: "", description: "", quantity: "1", unit: "", unitRate: "" }])}>Add line</button>
         <label>VAT rate (%)<input type="number" min="0" max="100" step="any" value={invoiceVatRate} onChange={(event) => setInvoiceVatRate(event.target.value)} /></label><label>Payment terms<textarea value={invoicePaymentTerms} onChange={(event) => setInvoicePaymentTerms(event.target.value)} /></label>
         <fieldset><legend>Related variations (optional)</legend>{variations.filter((record) => !selectedProjectId || record.projectId === selectedProjectId).map((record) => <label className="commercial-check" key={record.id}><input type="checkbox" checked={selectedInvoiceVariations.includes(record.id)} onChange={(event) => setSelectedInvoiceVariations((current) => event.target.checked ? [...current, record.id] : current.filter((id) => id !== record.id))} />{record.number} · {record.status}</label>)}</fieldset>
         <label>Document layout<select value={invoiceLayout} onChange={(event) => setInvoiceLayout(event.target.value)}>{COMMERCIAL_LAYOUTS.map((layout) => <option value={layout.id} key={layout.id}>{layout.name}</option>)}</select></label>
         <label>Invoice date<input type="date" value={invoiceDate} onChange={(event) => setInvoiceDate(event.target.value)} /></label><label>Payment due date<input type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} /></label>
         <button type="button" className="button-primary" disabled={working} onClick={saveInvoice}>Save invoice</button>
       </section>
-      <section className="commercial-panel"><h2>Invoice register</h2><RecordTable records={invoices} projects={projects} payments={payments} onDownload={downloadRecord} working={working} /></section>
+      <section className="commercial-panel"><h2>Invoice register</h2><RecordTable records={invoices} projects={projects} payments={payments} onDownload={(record, format) => downloadRecord(record, format, { ...profile, logoDataUrl: profileLogo })} working={working} /></section>
     </div>}
 
     {area === "payments" && <div className="commercial-columns">
@@ -483,9 +535,9 @@ export default function CommercialPage() {
       <section className="commercial-panel"><h2>Payment register</h2><RecordTable records={payments} projects={projects} payments={[]} working={working} /></section>
     </div>}
 
-    {area === "overview" && <section className="commercial-panel"><h2>Recent commercial records</h2><RecordTable records={allRecords} projects={projects} payments={payments} onDownload={downloadRecord} onStatus={markStatus} working={working} /></section>}
+    {area === "overview" && <section className="commercial-panel"><h2>Recent commercial records</h2><RecordTable records={allRecords} projects={projects} payments={payments} onDownload={(record, format) => downloadRecord(record, format, { ...profile, logoDataUrl: profileLogo })} onStatus={markStatus} working={working} /></section>}
     {area !== "company" && <section className="commercial-panel"><h2>BOQ change notices and history</h2><p>Notices compare the current saved BOQ with issued quotation baselines. Restoring a changed line clears the difference; dismissing a notice keeps the difference and its history.</p><ChangeNotices records={records.filter((record) => record.kind === "change")} projects={projects} onDismiss={dismissChange} onRestore={restoreChange} working={working} /></section>}
-    {area === "overview" && <section className="commercial-panel"><h2>All commercial records</h2><label>Filter records<select value={recordFilter} onChange={(event) => setRecordFilter(event.target.value)}><option value="all">All records</option>{["quotation", "variation", "invoice", "payment", "report"].map((kind) => <option value={kind} key={kind}>{kind}</option>)}</select></label><label>Project association<select value={recordProjectFilter} onChange={(event) => setRecordProjectFilter(event.target.value)}><option value="all">All projects</option><option value="unassigned">Standalone records</option>{projects.map((project) => <option value={project.id} key={project.id}>{project.projectName || "Unnamed project"}{project.archivedAt ? " (archived)" : ""}</option>)}</select></label><RecordTable records={recordRows} projects={projects} payments={payments} onDownload={downloadRecord} onStatus={markStatus} working={working} /></section>}
+    {area === "overview" &&     <section className="commercial-panel"><h2>All commercial records</h2><label>Filter records<select value={recordFilter} onChange={(event) => setRecordFilter(event.target.value)}><option value="all">All records</option>{["quotation", "variation", "invoice", "payment", "report"].map((kind) => <option value={kind} key={kind}>{kind}</option>)}</select></label><label>Project association<select value={recordProjectFilter} onChange={(event) => setRecordProjectFilter(event.target.value)}><option value="all">All projects</option><option value="unassigned">Standalone records</option>{projects.map((project) => <option value={project.id} key={project.id}>{project.projectName || "Unnamed project"}{project.archivedAt ? " (archived)" : ""}</option>)}</select></label><RecordTable records={recordRows} projects={projects} payments={payments} onDownload={(record, format) => downloadRecord(record, format, { ...profile, logoDataUrl: profileLogo })} onStatus={markStatus} onApplyVariation={applyVariation} working={working} /></section>}
   </main>;
 }
 
@@ -502,7 +554,7 @@ function DocumentPreview({ record, onDownload, onStatus, working }) {
   </article>;
 }
 
-function RecordTable({ records, projects, payments, onDownload, onStatus, working }) {
+function RecordTable({ records, projects, payments, onDownload, onStatus, onApplyVariation, working }) {
   if (!records.length) return <p>No records yet.</p>;
   return <div className="commercial-table-wrap"><table><thead><tr><th>Number</th><th>Type</th><th>Client / description</th><th>Project</th><th>Date / Status</th><th>Amount</th><th>Actions</th></tr></thead><tbody>{records.map((record) => {
     const project = projects.find((entry) => entry.id === record.projectId);
@@ -514,8 +566,11 @@ function RecordTable({ records, projects, payments, onDownload, onStatus, workin
     if (record.kind === "quotation" && record.status === "issued") { actions.push(["Record client acceptance", () => onStatus?.(record, "accepted")]); actions.push(["Record client rejection", () => onStatus?.(record, "rejected")]); }
     if (record.kind === "variation" && record.status === "draft") actions.push(["Submit", () => onStatus?.(record, "submitted")]);
     if (record.kind === "variation" && record.status === "submitted") { actions.push(["Record client acceptance", () => onStatus?.(record, "accepted")]); actions.push(["Record client rejection", () => onStatus?.(record, "rejected")]); }
-    if (["quotation", "invoice", "report"].includes(record.kind)) { actions.push(["PDF", () => onDownload?.(record, "pdf")]); actions.push(["Excel", () => onDownload?.(record, "excel")]); }
-    return <tr key={record.id}><td>{record.number}</td><td>{record.kind}</td><td>{snapshot.client?.name || snapshot.lines?.[0]?.description || snapshot.invoiceNumber || "—"}</td><td>{project?.projectName || snapshot.project?.projectName || "—"}</td><td>{statusLabel(record, payments)}{snapshot.invoiceDate ? ` · ${snapshot.invoiceDate}` : snapshot.details?.date ? ` · ${snapshot.details.date}` : ""}</td><td>{record.kind === "report" ? "—" : currency(amount, project?.currency || snapshot.project?.currency || "R")}</td><td>{actions.map(([label, callback]) => <button type="button" className="button-quiet" key={label} disabled={working || !callback} onClick={callback}>{label}</button>)}</td></tr>;
+    if (record.kind === "variation" && record.status === "accepted") actions.push(["Approve for contract value", () => onStatus?.(record, "approved")]);
+    if (record.kind === "variation" && record.status === "approved" && !snapshot.appliedBoqItemId) actions.push(["Add to project BOQ", () => onApplyVariation?.(record)]);
+    if (["quotation", "invoice", "report", "variation"].includes(record.kind)) actions.push(["PDF", () => onDownload?.(record, "pdf")]);
+    if (["quotation", "invoice", "report"].includes(record.kind)) actions.push(["Excel", () => onDownload?.(record, "excel")]);
+    return <tr key={record.id}><td>{record.number}</td><td>{record.kind}</td><td>{snapshot.client?.name || snapshot.lines?.[0]?.description || snapshot.invoiceNumber || "—"}</td><td>{project?.projectName || snapshot.project?.projectName || "—"}</td><td>{statusLabel(record, payments)}{snapshot.appliedBoqItemId ? ` · added as ${snapshot.appliedBoqItemId}` : ""}{snapshot.invoiceDate ? ` · ${snapshot.invoiceDate}` : snapshot.details?.date ? ` · ${snapshot.details.date}` : ""}</td><td>{record.kind === "report" ? "—" : currency(amount, project?.currency || snapshot.project?.currency || "R")}</td><td>{actions.map(([label, callback]) => <button type="button" className="button-quiet" key={label} disabled={working || !callback} onClick={callback}>{label}</button>)}</td></tr>;
   })}</tbody></table></div>;
 }
 

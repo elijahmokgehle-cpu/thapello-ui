@@ -1,0 +1,302 @@
+.page {
+  width: min(1440px, calc(100% - 40px));
+  margin: 0 auto;
+  padding: 32px 0 64px;
+  color: #20201d;
+}
+
+.header,
+.sectionHeading,
+.headerActions,
+.inspectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.header {
+  margin-bottom: 24px;
+  border-bottom: 1px solid #d9d1c6;
+  padding-bottom: 22px;
+}
+
+.header h1,
+.panel h2,
+.inspection h3 {
+  margin: 3px 0 8px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 500;
+}
+
+.header h1 {
+  font-size: clamp(2rem, 5vw, 3rem);
+}
+
+.header p,
+.inspectionHeader p {
+  margin: 0;
+  color: #706b63;
+}
+
+.eyebrow {
+  margin: 0;
+  color: #8f3f20;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.panel {
+  margin: 20px 0;
+  border: 1px solid #d9d1c6;
+  border-radius: 12px;
+  padding: 22px;
+  background: rgba(255, 253, 249, 0.86);
+  box-shadow: 0 8px 26px rgba(32, 32, 29, 0.04);
+}
+
+.panel h2 {
+  font-size: 1.65rem;
+}
+
+.headerActions {
+  flex-wrap: wrap;
+}
+
+.secondaryButton,
+.actionButton {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #b9aa9a;
+  border-radius: 7px;
+  padding: 8px 13px;
+  color: #332c25;
+  background: #fffdf9;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.actionButton {
+  border-color: #8f3f20;
+  color: #fff;
+  background: #8f3f20;
+}
+
+.secondaryButton:disabled,
+.actionButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.muted,
+.empty,
+.notice {
+  color: #706b63;
+  line-height: 1.55;
+}
+
+.field {
+  display: grid;
+  gap: 7px;
+  max-width: 640px;
+  margin: 14px 0;
+  color: #4e4941;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.field input,
+.field select {
+  min-height: 42px;
+  border: 1px solid #c9beb0;
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: #20201d;
+  background: #fff;
+}
+
+.settingsForm,
+.inspectionForm {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  align-items: end;
+  gap: 12px;
+}
+
+.settingsForm .actionButton,
+.inspectionForm .actionButton {
+  justify-self: start;
+  margin-bottom: 14px;
+}
+
+.tableWrap {
+  width: 100%;
+  overflow: auto;
+  margin: 14px 0;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.88rem;
+}
+
+.table th,
+.table td {
+  border-bottom: 1px solid #e6dfd6;
+  padding: 11px 9px;
+  vertical-align: top;
+}
+
+.table th {
+  color: #706b63;
+  font-size: 0.73rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.table td small {
+  display: block;
+  max-width: 300px;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+  color: #706b63;
+}
+
+.error,
+.notice {
+  border-left: 3px solid #8f3f20;
+  padding: 10px 14px;
+  background: rgba(255, 253, 249, 0.9);
+}
+
+.error {
+  color: #8f2d20;
+}
+
+.notice {
+  border-color: #38644a;
+  color: #315d43;
+}
+
+.status {
+  border-radius: 999px;
+  padding: 5px 10px;
+  color: #315d43;
+  background: #e2efe5;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.inspection {
+  margin-top: 24px;
+  border-top: 1px solid #d9d1c6;
+  padding-top: 20px;
+}
+
+.inspectionHeader {
+  align-items: flex-start;
+  margin-bottom: 18px;
+}
+
+.inspection h4 {
+  display: flex;
+  justify-content: space-between;
+  margin: 20px 0 8px;
+}
+
+.inspection h4 span {
+  color: #706b63;
+  font-size: 0.82rem;
+  font-weight: 400;
+}
+
+.recordGroups {
+  display: grid;
+  gap: 9px;
+  margin-top: 20px;
+}
+
+.recordGroup,
+.record {
+  border: 1px solid #e0d8ce;
+  border-radius: 7px;
+  padding: 11px;
+  background: #fffdf9;
+}
+
+.recordGroup > summary,
+.record > summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.recordGroup > summary span {
+  float: right;
+  color: #706b63;
+}
+
+.record {
+  margin-top: 9px;
+}
+
+.record pre {
+  max-height: 420px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 5px;
+  padding: 12px;
+  color: #332c25;
+  background: #f5f1eb;
+  font-size: 0.76rem;
+}
+
+.auditList {
+  display: grid;
+}
+
+.auditEntry {
+  border-top: 1px solid #e6dfd6;
+  padding: 12px 0;
+}
+
+.auditEntry > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.auditEntry p,
+.auditEntry small {
+  display: block;
+  margin: 5px 0 0;
+  color: #706b63;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .page {
+    width: min(100% - 24px, 1440px);
+    padding-top: 18px;
+  }
+
+  .header,
+  .sectionHeading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .panel {
+    padding: 16px;
+  }
+
+  .table {
+    min-width: 760px;
+  }
+}

@@ -13,6 +13,7 @@ const PROFILE_LABELS = [
 ];
 
 function getDocumentMeta(snapshot) {
+  if (snapshot.documentType === "variation") return [["Variation order", snapshot.number], ["Status", snapshot.status || "Status not recorded"], ["Date", snapshot.createdAt?.slice?.(0, 10)], ["Project", snapshot.project?.projectName], ["Project reference", snapshot.project?.projectReference], ["Source BOQ item", snapshot.sourceItemId || "Not linked"], ["Reason", snapshot.reason || "Not recorded"]];
   if (snapshot.documentType === "report") return [["Report", snapshot.reportNumber], ["Report period", snapshot.reportPeriod || "All available records"], ["Prepared", snapshot.preparedAt], ["Records", String(snapshot.lines?.length || 0)]];
   if (snapshot.documentType === "quotation") return [
     ["Quotation", snapshot.quotationNumber], ["Date", snapshot.details?.date],
@@ -145,7 +146,7 @@ export function buildCommercialWorkbook(snapshot = {}) {
 }
 
 export function buildCommercialPdf(snapshot = {}) {
-  if (!["quotation", "invoice", "report"].includes(snapshot.documentType)) throw new TypeError("Unsupported commercial document.");
+  if (!["quotation", "variation", "invoice", "report"].includes(snapshot.documentType)) throw new TypeError("Unsupported commercial document.");
   const doc = new jsPDF("portrait");
   const layout = commercialLayout(snapshot.layoutId);
   const isReport = snapshot.documentType === "report";
@@ -182,7 +183,7 @@ export function buildCommercialPdf(snapshot = {}) {
     doc.text(value, textX, companyY);
     companyY += value.length * 4 + 1;
   }
-  const title = isReport ? "COMMERCIAL REPORT" : snapshot.documentType === "quotation" ? "CONSTRUCTION QUOTATION" : "INVOICE";
+  const title = isReport ? "COMMERCIAL REPORT" : snapshot.documentType === "quotation" ? "CONSTRUCTION QUOTATION" : snapshot.documentType === "variation" ? "VARIATION ORDER" : "INVOICE";
   doc.setFontSize(15);
   doc.text(title, 14, Math.max(44, companyY + 7));
   let y = Math.max(51, companyY + 13);
@@ -214,7 +215,7 @@ export function buildCommercialPdf(snapshot = {}) {
     columnStyles: { 1: { cellWidth: 75 } },
   });
   let totalsY = (doc.lastAutoTable?.finalY || y) + 9;
-  for (const [label, value] of isReport ? [] : [
+  for (const [label, value] of (isReport || snapshot.documentType === "variation") ? [] : [
     ["Subtotal", snapshot.finance?.subtotal || 0],
     [`VAT (${snapshot.finance?.vatRatePercent || 0}%)`, snapshot.finance?.vatAmount || 0],
     [isReport ? "Total recorded" : "Total payable", snapshot.finance?.total || 0],
@@ -223,6 +224,12 @@ export function buildCommercialPdf(snapshot = {}) {
     doc.text(label, 125, totalsY);
     doc.text(`${snapshot.project?.currency || "R"}${Number(value).toFixed(2)}`, 195, totalsY, { align: "right" });
     totalsY += 6;
+  }
+  if (snapshot.documentType === "variation") {
+    if (totalsY > 260) { doc.addPage(); totalsY = 20; }
+    doc.setFontSize(10); doc.text("Variation value (excl. VAT; no VAT assessment is recorded on this variation)", 14, totalsY);
+    doc.text(`${snapshot.project?.currency || "R"}${Number(snapshot.finance?.subtotal || 0).toFixed(2)}`, 195, totalsY, { align: "right" });
+    totalsY += 10; doc.setDrawColor(90, 90, 90); doc.line(14, totalsY + 12, 80, totalsY + 12); doc.line(108, totalsY + 12, 176, totalsY + 12); doc.line(202, totalsY + 12, 270, totalsY + 12); doc.setFontSize(8); doc.text("Prepared by / date", 14, totalsY + 17); doc.text("Reviewed by / date", 108, totalsY + 17); doc.text("Approved by / date", 202, totalsY + 17);
   }
   const notes = snapshot.details || {};
   for (const [label, value] of [["Exclusions", notes.exclusions], ["Assumptions", notes.assumptions], ["Terms", snapshot.paymentTerms || notes.terms], ["Notes", notes.notes]]) {

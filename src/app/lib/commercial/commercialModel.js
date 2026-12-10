@@ -1,6 +1,8 @@
 import { calculateBoqTotals } from "../boq/calculateBoqTotals.js";
 import { serializeBoqItems } from "../boq/boqItemContract.js";
 
+export const DEFAULT_VAT_RATE_PERCENT = 15;
+
 export const COMPANY_PROFILE_FIELDS = [
   "companyName", "registrationNumber", "physicalAddress", "postalAddress",
   "telephone", "email", "vatNumber", "bankName", "bankAccountName",
@@ -47,7 +49,9 @@ function pricedLines(items, selectedIds, lineEdits = {}) {
   const calculated = calculateBoqTotals(items).items;
   const selected = new Set(selectedIds.map(String));
   return calculated.flatMap((item, index) => {
-    const sourceItemId = String(item.id ?? `index:${index}`);
+    const sourceItemId = typeof item.id === "string" && item.id.trim() ? item.id : null;
+    if (!sourceItemId && selected.has(`index:${index}`)) throw new TypeError("Save the project BOQ to assign permanent item identifiers before linking a quotation line.");
+    if (!sourceItemId) return [];
     if (!selected.has(sourceItemId)) return [];
     const edit = lineEdits[sourceItemId] || {};
     const quantity = amount(edit.quantity ?? item.qty, "Quotation quantity");
@@ -74,7 +78,7 @@ function totals(lines, vatRatePercent) {
 
 export function buildQuotationSnapshot({
   project, items = [], selectedItemIds = [], lineEdits = {}, selectedVariations = [],
-  manualLines = [], client = {}, details = {}, company = {}, vatRatePercent = 15, quotationNumber, layoutId,
+  manualLines = [], client = {}, details = {}, company = {}, vatRatePercent = DEFAULT_VAT_RATE_PERCENT, quotationNumber, layoutId,
 }) {
   const rate = amount(vatRatePercent, "VAT rate");
   if (rate > 100) throw new TypeError("VAT rate cannot exceed 100%.");
@@ -124,7 +128,7 @@ export function buildQuotationSnapshot({
   };
   const finance = totals(lines, rate);
   const baselineItems = calculateBoqTotals(items).items.map((item, index) => ({
-    sourceItemId: String(item.id ?? `index:${index}`),
+    sourceItemId: typeof item.id === "string" && item.id.trim() ? item.id : null,
     description: String(item.name || ""),
     quantity: Number.isFinite(Number(item.qty)) ? Number(item.qty) : null,
     unit: String(item.unit || ""),
@@ -147,9 +151,11 @@ export function buildQuotationSnapshot({
   };
 }
 
-export function buildVariationSnapshot({ project = {}, item, description, quantity, unit, unitRate, reason = "", number }) {
+export function buildVariationSnapshot({ project = {}, item, sourceItemId, description, quantity, unit, unitRate, reason = "", number }) {
+  const stableItemId = sourceItemId || (typeof item?.id === "string" && item.id.trim() ? item.id : "");
+  if (item && stableItemId && String(item.unit || "") !== String(unit || "")) throw new TypeError("A linked variation must use the BOQ item's unit.");
   const line = {
-    sourceItemId: null,
+    sourceItemId: stableItemId || null,
     section: "Variation Orders",
     description: text(description, "Variation description", 1000),
     quantity: amount(quantity, "Variation quantity"),
@@ -162,7 +168,7 @@ export function buildVariationSnapshot({ project = {}, item, description, quanti
     documentType: "variation",
     number: text(number, "Variation number", 80),
     project: { id: String(project.id || ""), projectName: text(project.projectName || "", "Project name", 240) },
-    sourceItemId: item?.id ? String(item.id) : null,
+    sourceItemId: stableItemId || null,
     reason: text(reason, "Variation reason", 2000),
     lines: [line],
     finance: { subtotal: line.lineAmount },
@@ -171,11 +177,12 @@ export function buildVariationSnapshot({ project = {}, item, description, quanti
 }
 
 export function compareQuotationBaseline(items = [], quotation = {}) {
-  const baseline = new Map((quotation.boqBaseline || quotation.lines || []).filter((line) => line.sourceItemId).map((line) => [String(line.sourceItemId), line]));
+  const baseline = new Map((quotation.boqBaseline || quotation.lines || []).filter((line) => line.sourceItemId && !String(line.sourceItemId).startsWith("index:")).map((line) => [String(line.sourceItemId), line]));
   const current = calculateBoqTotals(items).items;
   const changes = [];
   for (const [index, item] of current.entries()) {
-    const id = String(item.id ?? `index:${index}`);
+    if (typeof item.id !== "string" || !item.id.trim()) continue;
+    const id = item.id;
     const before = baseline.get(id);
     if (!before) {
       changes.push({ key: `${quotation.quotationNumber}:${id}:added`, type: "added", sourceItemId: id, description: item.name || "Unnamed item", message: `Added after ${quotation.quotationNumber}: ${item.name || "Unnamed item"}.` });
@@ -288,7 +295,7 @@ export function buildInvoiceSnapshot({ quoteRecord, acceptedVariations = [], inv
   };
 }
 
-export function buildManualInvoiceSnapshot({ invoiceNumber, invoiceDate, dueDate, project = {}, quotation = null, client = {}, company = {}, lines = [], vatRatePercent = 15, paymentTerms = "", layoutId }) {
+export function buildManualInvoiceSnapshot({ invoiceNumber, invoiceDate, dueDate, project = {}, quotation = null, certificate = null, client = {}, company = {}, lines = [], vatRatePercent = DEFAULT_VAT_RATE_PERCENT, paymentTerms = "", layoutId }) {
   const rate = amount(vatRatePercent, "VAT rate");
   if (rate > 100) throw new TypeError("VAT rate cannot exceed 100%.");
   if (!Array.isArray(lines) || lines.length < 1 || lines.length > 200) throw new TypeError("An invoice needs between 1 and 200 lines.");
@@ -297,7 +304,7 @@ export function buildManualInvoiceSnapshot({ invoiceNumber, invoiceDate, dueDate
     const quantity = amount(line.quantity, "Quantity");
     const unitRate = amount(line.unitRate, "Unit rate");
     if (!description || quantity <= 0) throw new TypeError("Invoice lines need a description and positive quantity.");
-    return { sourceItemId: null, section: "Invoice", description, quantity, unit: text(line.unit || "", "Unit", 80), unitRate, lineAmount: quantity * unitRate };
+    return { sourceItemId: line.sourceItemId ? text(String(line.sourceItemId), "BOQ item reference", 128) : null, section: "Invoice", description, quantity, unit: text(line.unit || "", "Unit", 80), unitRate, lineAmount: quantity * unitRate };
   });
   const clientSnapshot = {
     name: text(client.name, "Client name", 240), contact: text(client.contact, "Client contact", 240),
@@ -317,6 +324,7 @@ export function buildManualInvoiceSnapshot({ invoiceNumber, invoiceDate, dueDate
     documentType: "invoice", layoutId: commercialLayout(layoutId).id,
     invoiceNumber: text(invoiceNumber, "Invoice number", 80),
     quotationId: quotation?.id || "", quotationNumber: quotation?.number || "",
+    certificateId: certificate?.id || "", certificateNumber: certificate?.number || "",
     project: invoiceProject, client: clientSnapshot, company: companySnapshot, lines: invoiceLines,
     finance: totals(invoiceLines, rate), invoiceDate: text(invoiceDate, "Invoice date", 40),
     dueDate: text(dueDate, "Due date", 40), paymentTerms: text(paymentTerms, "Payment terms", 2000),

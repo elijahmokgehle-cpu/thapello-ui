@@ -7,17 +7,21 @@ function decodeSegment(segment) {
   return JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
 }
 
-async function getCertificates(fetchImpl = fetch, now = Date.now()) {
+async function getCertificates(fetchImpl = fetch, now = Date.now(), signal) {
   if (certificateCache.certificates && certificateCache.expiresAt > now) {
     return certificateCache.certificates;
   }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
+  const abortRequest = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener("abort", abortRequest, { once: true });
   let response;
   try {
     response = await fetchImpl(CERT_URL, { cache: "no-store", signal: controller.signal });
   } finally {
     clearTimeout(timeout);
+    signal?.removeEventListener("abort", abortRequest);
   }
   if (!response.ok) throw new Error("Firebase token certificates unavailable");
   const certificates = await response.json();
@@ -33,6 +37,7 @@ export async function verifyFirebaseIdToken(token, {
   projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
   fetchImpl = fetch,
   now = Date.now(),
+  signal,
 } = {}) {
   if (typeof token !== "string" || token.length > 8192 || !projectId) return null;
   const segments = token.split(".");
@@ -47,7 +52,7 @@ export async function verifyFirebaseIdToken(token, {
         !Number.isFinite(claims.iat) || claims.iat > seconds + 300 ||
         !Number.isFinite(claims.auth_time) || claims.auth_time > seconds + 300 ||
         typeof claims.sub !== "string" || claims.sub.length === 0 || claims.sub.length > 128) return null;
-    const certificates = await getCertificates(fetchImpl, now);
+    const certificates = await getCertificates(fetchImpl, now, signal);
     const certificate = certificates[header.kid];
     if (!certificate) return null;
     const publicKey = new X509Certificate(certificate).publicKey;
@@ -57,7 +62,7 @@ export async function verifyFirebaseIdToken(token, {
       publicKey,
       Buffer.from(segments[2], "base64url")
     );
-    return verified ? { uid: claims.sub } : null;
+    return verified ? { uid: claims.sub, authTime: claims.auth_time } : null;
   } catch {
     return null;
   }

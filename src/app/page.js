@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import useAuth from "./lib/useAuth";
+import { PLATFORM_ROLES } from "./lib/admin/platformRoles.js";
 import { db } from "./lib/firebase";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -66,6 +67,7 @@ import {
 } from "./lib/boq/boqItemContract";
 import {
   buildProjectRecord,
+  projectClassificationLabel,
   restoreProjectRecord,
 } from "./lib/boq/projectPersistence";
 import {
@@ -113,7 +115,7 @@ const PROJECT_DOCUMENT_INTAKE_ENABLED = false;
 
 export default function Page() {
   const router = useRouter();
-  const { user, loading } = useAuth();
+  const { user, loading, platformRole } = useAuth();
 
   const exportControlsRef = useRef(null);
 
@@ -149,8 +151,10 @@ export default function Page() {
   const boqWorkspaceRef = useRef(null);
 
   const [projectType, setProjectType] = useState("");
+  const [projectTypeOtherDescription, setProjectTypeOtherDescription] = useState("");
   const [buildingCategory, setBuildingCategory] = useState("");
   const [constructionMethod, setConstructionMethod] = useState("");
+  const [constructionMethodOtherDescription, setConstructionMethodOtherDescription] = useState("");
   const [qualityLevel, setQualityLevel] = useState("");
   const [selectedBoqStructureId, setSelectedBoqStructureId] = useState("");
   const [generationFeedback, setGenerationFeedback] = useState("");
@@ -179,6 +183,7 @@ export default function Page() {
   );
 
   const [projects, setProjects] = useState([]);
+  const deepLinkedProjectRef = useRef("");
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [projectLoadError, setProjectLoadError] = useState("");
   const [conversationEntries, setConversationEntries] = useState([]);
@@ -251,8 +256,10 @@ export default function Page() {
     location,
     currency,
     projectType,
+    projectTypeOtherDescription,
     buildingCategory,
     constructionMethod,
+    constructionMethodOtherDescription,
     qualityLevel,
     selectedBoqStructureId,
     scopeDescription,
@@ -602,8 +609,10 @@ export default function Page() {
 
       const analysis = analyzeProjectProfile({
         projectType,
+        projectTypeOtherDescription,
         buildingCategory,
         constructionMethod,
+        constructionMethodOtherDescription,
         qualityLevel,
       });
 
@@ -621,8 +630,10 @@ export default function Page() {
               area,
               location,
               projectType,
+              projectTypeOtherDescription,
               buildingCategory,
               constructionMethod,
+              constructionMethodOtherDescription,
               qualityLevel,
               intelligenceAnalysis: analysis,
               structureId,
@@ -838,8 +849,10 @@ export default function Page() {
         area,
         location,
         projectType,
+        projectTypeOtherDescription,
         buildingCategory,
         constructionMethod,
+        constructionMethodOtherDescription,
         qualityLevel,
       },
       existingItems: boqItemsRef.current,
@@ -1037,8 +1050,10 @@ export default function Page() {
     setLocation("");
     setCurrency("R");
     setProjectType("");
+    setProjectTypeOtherDescription("");
     setBuildingCategory("");
     setConstructionMethod("");
+    setConstructionMethodOtherDescription("");
     setQualityLevel("");
     commitBoqItems([]);
     setSelectedBoqStructureId("");
@@ -1264,16 +1279,20 @@ export default function Page() {
     location,
     currency,
     projectType,
+    projectTypeOtherDescription,
     buildingCategory,
     constructionMethod,
+    constructionMethodOtherDescription,
     qualityLevel,
     selectedBoqStructureId,
     scopeDescription,
     scopeProvenance: scopeHandoffProvenance,
     intelligenceAnalysis: analyzeProjectProfile({
       projectType,
+      projectTypeOtherDescription,
       buildingCategory,
       constructionMethod,
+      constructionMethodOtherDescription,
       qualityLevel,
     }),
     boq: items,
@@ -1324,6 +1343,8 @@ export default function Page() {
       const validation = validateBoqItems(boq);
       const projectRecord = makeProjectRecord();
       const result = await persistProjectRecord(projectRecord);
+      commitBoqItems(projectRecord.boq);
+      commitBoqLifecycle(projectRecord.boqWorkflow || null);
 
       if (activeConversationId && result.id) {
         try {
@@ -1407,8 +1428,10 @@ export default function Page() {
       area,
       currency,
       projectType,
+      projectTypeOtherDescription,
       buildingCategory,
       constructionMethod,
+      constructionMethodOtherDescription,
       qualityLevel,
       selectedBoqStructureId,
       scopeDescription,
@@ -1561,8 +1584,10 @@ export default function Page() {
           location,
           currency,
           projectType,
+          projectTypeOtherDescription,
           buildingCategory,
           constructionMethod,
+          constructionMethodOtherDescription,
           qualityLevel,
           selectedBoqStructureId,
           scopeDescription,
@@ -1621,8 +1646,10 @@ export default function Page() {
     setLocation(restored.location ?? "");
     setCurrency(restored.currency ?? "R");
     setProjectType(restored.projectType ?? "");
+    setProjectTypeOtherDescription(restored.projectTypeOtherDescription ?? "");
     setBuildingCategory(restored.buildingCategory ?? "");
     setConstructionMethod(restored.constructionMethod ?? "");
+    setConstructionMethodOtherDescription(restored.constructionMethodOtherDescription ?? "");
     setQualityLevel(restored.qualityLevel ?? "");
     setSelectedBoqStructureId(restored.selectedBoqStructureId);
     commitBoqItems(restored.boq);
@@ -1639,6 +1666,18 @@ export default function Page() {
     setRequestUnit("");
     setRequestFeedback("");
   };
+  const openProjectRef = useRef(openProject);
+  useEffect(() => { openProjectRef.current = openProject; });
+
+  useEffect(() => {
+    if (!projects.length || typeof window === "undefined") return;
+    const requestedId = new URLSearchParams(window.location.search).get("projectId") || "";
+    if (!requestedId || deepLinkedProjectRef.current === requestedId) return;
+    const project = projects.find((entry) => entry.id === requestedId);
+    if (!project) return;
+    deepLinkedProjectRef.current = requestedId;
+    openProjectRef.current(project);
+  }, [projects]);
 
   if (loading || !user) {
     return (
@@ -1662,10 +1701,15 @@ export default function Page() {
         <div className="app-header__project">
           <span>Current project</span>
           <strong>{projectName || "Untitled project"}</strong>
-          <small>{projectType || "Project type pending"} · {area ? `${area} m²` : "Area pending"}</small>
+          <small>{projectClassificationLabel(projectType, projectTypeOtherDescription) || "Project type pending"} · {area ? `${area} m²` : "Area pending"}</small>
         </div>
         <ThemeToggle />
         <Link href="/commercial" className="app-header__commercial-link">Commercial</Link>
+        <Link href="/payment-certificates" className="app-header__commercial-link">Payment certificates</Link>
+        <Link href="/cost-reporting" className="app-header__commercial-link">Cost reporting</Link>
+        {platformRole === PLATFORM_ROLES.ADMIN || platformRole === PLATFORM_ROLES.SUPER_ADMIN
+          ? <Link href="/admin" className="app-header__commercial-link">Administration</Link>
+          : null}
       </header>
 
       <div className="app-content-layout">
@@ -1763,18 +1807,24 @@ export default function Page() {
             <ProjectIntelligenceProfile
               projectType={projectType}
               setProjectType={setProjectType}
+              projectTypeOtherDescription={projectTypeOtherDescription}
+              setProjectTypeOtherDescription={setProjectTypeOtherDescription}
               buildingCategory={buildingCategory}
               setBuildingCategory={setBuildingCategory}
               constructionMethod={constructionMethod}
               setConstructionMethod={setConstructionMethod}
+              constructionMethodOtherDescription={constructionMethodOtherDescription}
+              setConstructionMethodOtherDescription={setConstructionMethodOtherDescription}
               qualityLevel={qualityLevel}
               setQualityLevel={setQualityLevel}
             />
             <IntelligencePreviewPanel
               analysis={analyzeProjectProfile({
                 projectType,
+                projectTypeOtherDescription,
                 buildingCategory,
                 constructionMethod,
+                constructionMethodOtherDescription,
                 qualityLevel,
               })}
             />
@@ -1804,8 +1854,10 @@ export default function Page() {
           area,
           location,
           projectType,
+          projectTypeOtherDescription,
           buildingCategory,
           constructionMethod,
+          constructionMethodOtherDescription,
           qualityLevel,
           scopeDescription,
           scopeProvenance: scopeHandoffProvenance,
@@ -1866,8 +1918,10 @@ export default function Page() {
                 area,
                 location,
                 projectType,
+                projectTypeOtherDescription,
                 buildingCategory,
                 constructionMethod,
+                constructionMethodOtherDescription,
                 qualityLevel,
               }}
               onAddSuggestions={addScopeSuggestions}
@@ -1916,8 +1970,10 @@ export default function Page() {
             sections={displayedSections}
             projectProfile={{
               projectType: displayedProjectContext.projectType,
+              projectTypeOtherDescription: displayedProjectContext.projectTypeOtherDescription,
               buildingCategory: displayedProjectContext.buildingCategory,
               constructionMethod: displayedProjectContext.constructionMethod,
+              constructionMethodOtherDescription: displayedProjectContext.constructionMethodOtherDescription,
               qualityLevel: displayedProjectContext.qualityLevel,
             }}
             intelligenceProfile={analyzeProjectProfile({

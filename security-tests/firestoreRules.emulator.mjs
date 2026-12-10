@@ -17,6 +17,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  serverTimestamp,
   Timestamp,
   updateDoc,
   where,
@@ -143,6 +144,52 @@ test("unauthenticated users cannot read, list, create, update, or delete project
   await assertFails(deleteDoc(ref));
 });
 
+test("authenticated clients cannot read or mutate server-only AI usage windows", async () => {
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "aiUsageWindows", "gemini-user-hash"), {
+      provider: "gemini",
+      userHash: "private-hash",
+      timestamps: [Date.now()],
+    });
+  });
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  const ref = doc(db, "aiUsageWindows", "gemini-user-hash");
+  await assertFails(getDoc(ref));
+  await assertFails(getDocs(collection(db, "aiUsageWindows")));
+  await assertFails(setDoc(doc(db, "aiUsageWindows", "client-write"), { timestamps: [] }));
+  await assertFails(updateDoc(ref, { timestamps: [] }));
+  await assertFails(deleteDoc(ref));
+});
+
+test("disabled accounts and pre-revocation tokens cannot access customer records", async () => {
+  await seedProject("locked-project", projectRecord("user-a"));
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "adminAccountAccess", "user-a"), {
+      enabled: true,
+      validAfterSeconds: 200,
+    });
+  });
+
+  const staleDb = testEnvironment.authenticatedContext("user-a", {
+    auth_time: 200,
+    platformRole: "PLATFORM_SUPER_ADMIN",
+  }).firestore();
+  const freshDb = testEnvironment.authenticatedContext("user-a", { auth_time: 201 }).firestore();
+  await assertFails(getDoc(doc(staleDb, "projects", "locked-project")));
+  await assertSucceeds(getDoc(doc(freshDb, "projects", "locked-project")));
+  await assertFails(getDoc(doc(staleDb, "adminAccountAccess", "user-a")));
+  await assertFails(setDoc(doc(staleDb, "adminAccountAccess", "user-a"), { enabled: true }));
+
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "adminAccountAccess", "user-a"), {
+      enabled: false,
+      validAfterSeconds: 202,
+    });
+  });
+  const disabledDb = testEnvironment.authenticatedContext("user-a", { auth_time: 203 }).firestore();
+  await assertFails(getDoc(doc(disabledDb, "projects", "locked-project")));
+});
+
 test("users cannot read, update, or delete another user's project", async () => {
   await seedProject("user-b-project", projectRecord("user-b"));
   const db = testEnvironment.authenticatedContext("user-a").firestore();
@@ -171,6 +218,128 @@ test("user A cannot query for user B's projects", async () => {
     where("userId", "==", "user-b"),
     orderBy("timestamp", "desc"),
   )));
+});
+
+test("payment certificate records are private to their owner and require an owned project", async () => {
+  await seedProject("certificate-project", projectRecord("user-a"));
+  await seedProject("foreign-certificate-project", projectRecord("user-b"));
+  const ownerDb = testEnvironment.authenticatedContext("user-a").firestore();
+  const otherDb = testEnvironment.authenticatedContext("user-b").firestore();
+  const certificate = (ownerId, projectId) => ({
+    certificateId: "certificate-1", ownerId, projectId, number: "PC-001", status: "draft", sequence: 1,
+    project: { projectId, projectName: "Test residence", projectReference: "TR-01", location: "", projectType: "", currency: "R" },
+    contractor: {}, client: {}, valuationDate: "2026-12-01", periodStart: "2026-11-01", periodEnd: "2026-11-30",
+    boqReference: "TR-01", previousCertificateId: null,
+    lines: [{ boqItemId: "brick", contractQuantity: 10, contractRate: 100, previousCumulativeQuantity: 0, currentCumulativeQuantity: 2 }],
+    adjustments: {}, vatRatePercent: 15, finance: {}, createdAt: serverTimestamp(), updatedAt: serverTimestamp(), certifiedAt: null,
+  });
+  const ownerRef = doc(ownerDb, "paymentCertificates", "certificate-1");
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "paymentCertificates", "certificate-1"), certificate("user-a", "certificate-project"));
+    await setDoc(doc(context.firestore(), "paymentCertificates", "mislinked-certificate"), certificate("user-a", "foreign-certificate-project"));
+  });
+  await assertSucceeds(getDoc(ownerRef));
+  await assertSucceeds(getDocs(query(collection(ownerDb, "paymentCertificates"), where("ownerId", "==", "user-a"), where("projectId", "==", "certificate-project"), orderBy("sequence", "desc"))));
+  await assertFails(getDoc(doc(otherDb, "paymentCertificates", "certificate-1")));
+  await assertFails(getDoc(doc(ownerDb, "paymentCertificates", "mislinked-certificate")));
+  await assertFails(getDocs(query(collection(otherDb, "paymentCertificates"), where("ownerId", "==", "user-a"))));
+  await assertFails(setDoc(doc(otherDb, "paymentCertificates", "foreign-certificate"), certificate("user-b", "certificate-project")));
+  await assertFails(setDoc(doc(ownerDb, "paymentCertificates", "client-created"), certificate("user-a", "certificate-project")));
+  await assertFails(setDoc(doc(ownerDb, "paymentCertificates", "client-replacement"), { ...certificate("user-a", "certificate-project"), status: "draft", replacesCertificateId: "certificate-1", correctionReason: "Client-side replacement attempt" }));
+  await assertFails(updateDoc(ownerRef, { number: "PC-CLIENT-EDIT", updatedAt: serverTimestamp() }));
+  await assertFails(deleteDoc(ownerRef));
+  await assertFails(updateDoc(doc(otherDb, "paymentCertificates", "certificate-1"), { number: "PC-HACK", updatedAt: serverTimestamp() }));
+});
+
+test("payment certificate drafts cannot change ownership and certified certificates are immutable", async () => {
+  await seedProject("certificate-project", projectRecord("user-a"));
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  const ref = doc(db, "paymentCertificates", "certificate-1");
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "paymentCertificates", "certificate-1"), {
+      certificateId: "certificate-1", ownerId: "user-a", projectId: "certificate-project", number: "PC-001", status: "draft", sequence: 1,
+      project: {}, contractor: {}, client: {}, valuationDate: "2026-12-01", periodStart: "2026-11-01", periodEnd: "2026-11-30",
+      boqReference: "TR-01", previousCertificateId: null, lines: [{ boqItemId: "brick" }], adjustments: {}, vatRatePercent: 15, finance: {},
+      createdAt: Timestamp.now(), updatedAt: Timestamp.now(), certifiedAt: null,
+    });
+  });
+  await assertFails(updateDoc(ref, { projectId: "other-project", updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(ref, { ownerId: "user-b", updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(ref, { status: "certified", updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(ref, { number: "PC-EDITED", updatedAt: serverTimestamp() }));
+  await assertFails(getDoc(doc(db, "paymentCertificateHeads", "certificate-project")));
+});
+
+test("cost reporting preferences and registers are project-scoped and append-only", async () => {
+  await seedProject("cost-project-a", projectRecord("user-a"));
+  await seedProject("cost-project-b", projectRecord("user-b"));
+  const ownerDb = testEnvironment.authenticatedContext("user-a").firestore();
+  const otherDb = testEnvironment.authenticatedContext("user-b").firestore();
+  const preferenceRef = doc(ownerDb, "costReportPreferences", "cost-project-a");
+  await assertSucceeds(setDoc(preferenceRef, {
+    ownerId: "user-a", projectId: "cost-project-a", perspective: "client", updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(getDoc(preferenceRef));
+  await assertSucceeds(updateDoc(preferenceRef, { perspective: "contractor", updatedAt: serverTimestamp() }));
+  await assertFails(getDoc(doc(otherDb, "costReportPreferences", "cost-project-a")));
+  await assertFails(setDoc(doc(ownerDb, "costReportPreferences", "cost-project-b"), {
+    ownerId: "user-a", projectId: "cost-project-b", perspective: "client", updatedAt: serverTimestamp(),
+  }));
+
+  const progress = {
+    ownerId: "user-a", projectId: "cost-project-a", date: Timestamp.fromDate(new Date("2026-12-01T00:00:00.000Z")), boqItemId: "item-1",
+    itemDescription: "Concrete", quantity: 1.25, notes: "Measured on site", createdAt: serverTimestamp(),
+  };
+  const progressRef = doc(ownerDb, "actualProgressEntries", "progress-1");
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "actualProgressEntries", "progress-1"), progress);
+  });
+  await assertSucceeds(getDocs(query(collection(ownerDb, "actualProgressEntries"), where("ownerId", "==", "user-a"), where("projectId", "==", "cost-project-a"), orderBy("date", "desc"))));
+  await assertFails(getDoc(doc(otherDb, "actualProgressEntries", "progress-1")));
+  await assertFails(setDoc(doc(ownerDb, "actualProgressEntries", "foreign-progress"), { ...progress, projectId: "cost-project-b" }));
+  await assertFails(setDoc(doc(ownerDb, "actualProgressEntries", "client-progress"), progress));
+  await assertFails(updateDoc(progressRef, { quantity: 99 }));
+  await assertFails(deleteDoc(progressRef));
+
+  const expense = {
+    ownerId: "user-a", projectId: "cost-project-a", date: Timestamp.fromDate(new Date("2026-12-01T00:00:00.000Z")), description: "Cement",
+    category: "Materials", supplier: "Supplier", reference: "INV-01", inputAmountCents: 10000,
+    vatTreatment: "exclusive", vatRatePercent: 15, notes: "", createdAt: serverTimestamp(),
+  };
+  const expenseRef = doc(ownerDb, "projectExpenses", "expense-1");
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "projectExpenses", "expense-1"), expense);
+  });
+  await assertSucceeds(getDocs(query(collection(ownerDb, "projectExpenses"), where("ownerId", "==", "user-a"), where("projectId", "==", "cost-project-a"), orderBy("date", "desc"))));
+  await assertFails(getDoc(doc(otherDb, "projectExpenses", "expense-1")));
+  await assertFails(setDoc(doc(ownerDb, "projectExpenses", "client-expense"), expense));
+  await assertFails(setDoc(doc(ownerDb, "projectExpenses", "bad-expense"), { ...expense, inputAmountCents: 9007199254740992 }));
+  await assertFails(updateDoc(expenseRef, { inputAmountCents: 1 }));
+  await assertFails(deleteDoc(expenseRef));
+
+  const retention = { ownerId: "user-a", projectId: "cost-project-a", eventType: "release", amountCents: 2500,
+    releaseDate: "2026-12-02", date: Timestamp.fromDate(new Date("2026-12-02T00:00:00.000Z")), certificateId: "", certificateNumber: "",
+    reference: "BANK-1", reason: "Release recorded", recordedBy: "user-a", createdAt: serverTimestamp() };
+  const retentionRef = doc(ownerDb, "retentionEvents", "release-1");
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "retentionEvents", "release-1"), retention);
+    await setDoc(doc(context.firestore(), "retentionEvents", "foreign-release"), { ...retention, projectId: "cost-project-b", ownerId: "user-b" });
+  });
+  await assertSucceeds(getDocs(query(collection(ownerDb, "retentionEvents"), where("ownerId", "==", "user-a"), where("projectId", "==", "cost-project-a"), orderBy("date", "desc"))));
+  await assertFails(getDoc(doc(otherDb, "retentionEvents", "release-1")));
+  await assertFails(getDoc(doc(ownerDb, "retentionEvents", "foreign-release")));
+  await assertFails(setDoc(doc(ownerDb, "retentionEvents", "client-release"), retention));
+  await assertFails(updateDoc(retentionRef, { amountCents: 1 }));
+  await assertFails(deleteDoc(retentionRef));
+
+  const adjustment = { adjustmentId: "adjustment-1", ownerId: "user-a", projectId: "cost-project-a", entryType: "progress", targetEntryId: "progress-1", targetCollection: "actualProgressEntries", eventType: "reversal", reason: "Duplicate", effectiveDate: "2026-12-03", replacementData: null, requestHash: "hash", recordedBy: "user-a", createdAt: serverTimestamp() };
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "registerAdjustments", "adjustment-1"), adjustment);
+  });
+  await assertSucceeds(getDocs(query(collection(ownerDb, "registerAdjustments"), where("ownerId", "==", "user-a"), where("projectId", "==", "cost-project-a"))));
+  await assertFails(getDoc(doc(otherDb, "registerAdjustments", "adjustment-1")));
+  await assertFails(setDoc(doc(ownerDb, "registerAdjustments", "client-adjustment"), adjustment));
+  await assertFails(deleteDoc(doc(ownerDb, "registerAdjustments", "adjustment-1")));
 });
 
 test("owner-filtered ordered project query loads only the caller's projects", async () => {
@@ -321,6 +490,11 @@ test("clients can only create draft commercial documents and cannot record clien
     }
     await assertFails(updateDoc(ref, { decisionHistory: [{ decision: "accepted" }] }));
   }
+  const acceptedVariation = doc(db, "commercialRecords", "accepted-variation");
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "commercialRecords", "accepted-variation"), makeRecord("accepted-variation", "variation", "accepted"));
+  });
+  await assertFails(updateDoc(acceptedVariation, { status: "approved", updatedAt: Timestamp.now() }));
 });
 
 test("owners can save unassigned commercial reports and cannot save them as another record type", async () => {
@@ -604,6 +778,22 @@ test("project names longer than 240 characters are allowed by the UI schema", as
   })));
 });
 
+test("project owners can persist optional Other classification descriptions", async () => {
+  const db = testEnvironment.authenticatedContext("user-a").firestore();
+  const ref = doc(db, "projects", "other-classifications");
+  await assertSucceeds(setDoc(ref, projectRecord("user-a", {
+    projectType: "Other",
+    projectTypeOtherDescription: "Public transport facility",
+    constructionMethod: "Other",
+    constructionMethodOtherDescription: "",
+  })));
+  await assertFails(updateDoc(ref, { projectTypeOtherDescription: "x".repeat(121) }));
+  const otherDb = testEnvironment.authenticatedContext("user-b").firestore();
+  await assertFails(updateDoc(doc(otherDb, "projects", "other-classifications"), {
+    constructionMethodOtherDescription: "Changed by another owner",
+  }));
+});
+
 test("malformed or unrecognised project fields are denied", async () => {
   const db = testEnvironment.authenticatedContext("user-a").firestore();
   await assertFails(setDoc(doc(db, "projects", "unknown-field"), projectRecord("user-a", {
@@ -736,4 +926,32 @@ test("unauthenticated users cannot access conversations or messages", async () =
   await assertFails(deleteDoc(doc(db, "conversations", "private-conversation")));
   await assertFails(deleteDoc(doc(db, "conversations", "private-conversation", "messages", "turn-1-user")));
   await assertFails(setDoc(doc(db, "conversations", "new-conversation"), conversationRecord("user-a", { conversationId: "new-conversation" })));
+});
+
+test("platform claims do not bypass customer ownership or expose administrative collections to clients", async () => {
+  await seedProject("customer-private-project", projectRecord("customer-a"));
+  await testEnvironment.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, "adminAuditLogs", "audit-entry"), {
+      actorUid: "platform-owner", actorRole: "PLATFORM_SUPER_ADMIN", action: "customer-project.read",
+    });
+    await setDoc(doc(adminDb, "platformSettings", "general"), {
+      supportContactEmail: "support@example.test",
+    });
+    await setDoc(doc(adminDb, "adminControl", "superAdminMutation"), {
+      lockId: "test-lock", leaseUntil: Date.now() + 60_000,
+    });
+  });
+
+  for (const role of ["CUSTOMER", "PLATFORM_ADMIN", "PLATFORM_SUPER_ADMIN"]) {
+    const db = testEnvironment.authenticatedContext("platform-user", { platformRole: role }).firestore();
+    await assertFails(getDoc(doc(db, "projects", "customer-private-project")));
+    await assertFails(getDoc(doc(db, "adminAuditLogs", "audit-entry")));
+    await assertFails(getDocs(collection(db, "adminAuditLogs")));
+    await assertFails(setDoc(doc(db, "adminAuditLogs", `forged-${role}`), { action: "forged" }));
+    await assertFails(getDoc(doc(db, "platformSettings", "general")));
+    await assertFails(setDoc(doc(db, "platformSettings", "general"), { supportContactEmail: "attacker@example.test" }));
+    await assertFails(getDoc(doc(db, "adminControl", "superAdminMutation")));
+    await assertFails(setDoc(doc(db, "adminControl", "superAdminMutation"), { lockId: "forged" }));
+  }
 });

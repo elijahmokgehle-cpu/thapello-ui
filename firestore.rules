@@ -2,8 +2,15 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    function accountAccessAllowed() {
+      let accessPath = /databases/$(database)/documents/adminAccountAccess/$(request.auth.uid);
+      return !exists(accessPath) ||
+        (get(accessPath).data.enabled == true &&
+          request.auth.token.auth_time > get(accessPath).data.validAfterSeconds);
+    }
+
     function signedIn() {
-      return request.auth != null;
+      return request.auth != null && accountAccessAllowed();
     }
 
     function isNumberOrNull(value) {
@@ -29,8 +36,10 @@ service cloud.firestore {
         'location',
         'currency',
         'projectType',
+        'projectTypeOtherDescription',
         'buildingCategory',
         'constructionMethod',
+        'constructionMethodOtherDescription',
         'qualityLevel',
         'selectedBoqStructureId',
         'scopeDescription',
@@ -67,8 +76,10 @@ service cloud.firestore {
         (!('location' in data) || data.location is string) &&
         (!('currency' in data) || data.currency is string) &&
         (!('projectType' in data) || data.projectType is string) &&
+        (!('projectTypeOtherDescription' in data) || (data.projectTypeOtherDescription is string && data.projectTypeOtherDescription.size() <= 120)) &&
         (!('buildingCategory' in data) || data.buildingCategory is string) &&
         (!('constructionMethod' in data) || data.constructionMethod is string) &&
+        (!('constructionMethodOtherDescription' in data) || (data.constructionMethodOtherDescription is string && data.constructionMethodOtherDescription.size() <= 120)) &&
         (!('qualityLevel' in data) || data.qualityLevel is string) &&
         (!('selectedBoqStructureId' in data) || data.selectedBoqStructureId is string) &&
         (!('scopeDescription' in data) || data.scopeDescription is string) &&
@@ -87,8 +98,10 @@ service cloud.firestore {
         'location',
         'currency',
         'projectType',
+        'projectTypeOtherDescription',
         'buildingCategory',
         'constructionMethod',
+        'constructionMethodOtherDescription',
         'qualityLevel',
         'selectedBoqStructureId',
         'scopeDescription',
@@ -278,7 +291,7 @@ service cloud.firestore {
           (!('decisionHistory' in data) || (data.decisionHistory is list && data.decisionHistory.size() <= 20)) &&
           (!('paidTotalCents' in data) || (data.kind == 'invoice' && data.paidTotalCents is int && data.paidTotalCents >= 0)) &&
           (data.kind != 'quotation' || data.status in ['draft', 'issued', 'accepted', 'rejected']) &&
-          (data.kind != 'variation' || data.status in ['draft', 'submitted', 'accepted', 'rejected']) &&
+          (data.kind != 'variation' || data.status in ['draft', 'submitted', 'accepted', 'approved', 'rejected']) &&
           (data.kind != 'invoice' || data.status in ['draft', 'issued']) &&
           (data.kind != 'payment' || data.status == 'recorded') &&
           (data.kind != 'change' || data.status == 'observed') &&
@@ -323,6 +336,91 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /paymentCertificates/{certificateId} {
+      function ownsCertificateProject() {
+        return resource.data.projectId is string &&
+          get(/databases/$(database)/documents/projects/$(resource.data.projectId)).data.userId == request.auth.uid;
+      }
+
+      allow get, list: if signedIn() && resource.data.ownerId == request.auth.uid && ownsCertificateProject();
+      // Certificate writes use the Admin-backed API, which recalculates values and validates ownership and sequence.
+      allow create, update, delete: if false;
+    }
+
+    match /retentionEvents/{eventId} {
+      function ownsRetentionProject() {
+        return resource.data.projectId is string &&
+          get(/databases/$(database)/documents/projects/$(resource.data.projectId)).data.userId == request.auth.uid;
+      }
+
+      allow get, list: if signedIn() && resource.data.ownerId == request.auth.uid && ownsRetentionProject();
+      // Release events are append-only and validated against certificate retention in the Admin API.
+      allow create, update, delete: if false;
+    }
+
+    match /costReportPreferences/{projectId} {
+      function ownsPreferenceProject() {
+        return get(/databases/$(database)/documents/projects/$(projectId)).data.userId == request.auth.uid;
+      }
+
+      function validPreference(data) {
+        return data.keys().hasOnly(['ownerId', 'projectId', 'perspective', 'updatedAt']) &&
+          data.keys().hasAll(['ownerId', 'projectId', 'perspective', 'updatedAt']) &&
+          data.ownerId == request.auth.uid && data.projectId == projectId &&
+          data.perspective in ['contractor', 'client'] && data.updatedAt is timestamp;
+      }
+
+      allow get: if signedIn() && ownsPreferenceProject() &&
+        (resource == null || resource.data.ownerId == request.auth.uid);
+      allow list: if false;
+      allow create: if signedIn() && ownsPreferenceProject() && validPreference(request.resource.data);
+      allow update: if signedIn() && resource.data.ownerId == request.auth.uid &&
+        request.resource.data.ownerId == resource.data.ownerId &&
+        request.resource.data.projectId == resource.data.projectId && ownsPreferenceProject() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['perspective', 'updatedAt']) &&
+        validPreference(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /actualProgressEntries/{entryId} {
+      function ownsEntryProject(projectId) {
+        return projectId is string &&
+          get(/databases/$(database)/documents/projects/$(projectId)).data.userId == request.auth.uid;
+      }
+
+      allow get: if signedIn() && resource.data.ownerId == request.auth.uid && ownsEntryProject(resource.data.projectId);
+      allow list: if signedIn() && resource.data.ownerId == request.auth.uid && ownsEntryProject(resource.data.projectId);
+      // Register writes use the authenticated Admin-backed operation, which validates BOQ membership and input shape.
+      allow create, update, delete: if false;
+    }
+
+    match /projectExpenses/{entryId} {
+      function ownsExpenseProject(projectId) {
+        return projectId is string &&
+          get(/databases/$(database)/documents/projects/$(projectId)).data.userId == request.auth.uid;
+      }
+
+      allow get: if signedIn() && resource.data.ownerId == request.auth.uid && ownsExpenseProject(resource.data.projectId);
+      allow list: if signedIn() && resource.data.ownerId == request.auth.uid && ownsExpenseProject(resource.data.projectId);
+      // Register writes use the authenticated Admin-backed operation, which validates and derives financial values.
+      allow create, update, delete: if false;
+    }
+
+    match /registerAdjustments/{adjustmentId} {
+      function ownsAdjustmentProject() {
+        return resource.data.projectId is string &&
+          get(/databases/$(database)/documents/projects/$(resource.data.projectId)).data.userId == request.auth.uid;
+      }
+
+      allow get, list: if signedIn() && resource.data.ownerId == request.auth.uid && ownsAdjustmentProject();
+      // Corrections and reversals are append-only and validated by the authenticated Admin API.
+      allow create, update, delete: if false;
+    }
+
+    match /paymentCertificateHeads/{projectId} {
+      allow read, write: if false;
+    }
+
     match /invoiceClaims/{quotationId} {
       allow get: if signedIn() && resource.data.ownerId == request.auth.uid;
       allow list: if false;
@@ -331,6 +429,22 @@ service cloud.firestore {
     }
 
     match /paymentIdempotency/{recordId} {
+      allow read, write: if false;
+    }
+
+    match /adminAuditLogs/{auditId} {
+      allow read, write: if false;
+    }
+
+    match /platformSettings/{settingId} {
+      allow read, write: if false;
+    }
+
+    match /adminControl/{controlId} {
+      allow read, write: if false;
+    }
+
+    match /adminAccountAccess/{userId} {
       allow read, write: if false;
     }
 

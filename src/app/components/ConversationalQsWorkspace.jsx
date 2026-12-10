@@ -19,7 +19,12 @@ import {
   serializeConversationContext,
 } from "../lib/conversations/conversationPersistence.js";
 import { submitConversationRequest } from "../lib/intelligence/conversationQsService";
-import { hasUsableExternalResearchSources, shouldAttemptConversationResearch } from "../lib/intelligence/conversationAssistant.js";
+import {
+  hasUsableExternalResearchSources,
+  preserveResponseWhenModelUnavailable,
+  preserveResponseWhenResearchUnavailable,
+  shouldAttemptConversationResearch,
+} from "../lib/intelligence/conversationAssistant.js";
 import { createAnalysedRateProposal, createConversationalBoqAction } from "../lib/boq/conversationalBoqAction";
 import {
   adoptConfirmedProjectFacts,
@@ -51,6 +56,7 @@ import { getConfirmedBoqScopeHandoff } from "../lib/boq/conversationScopeHandoff
 import GuidedPreparationCard from "./GuidedPreparationCard";
 import { markGuidedConstructionForReview } from "../lib/intelligence/guidedConstruction.js";
 import { statusDescription } from "../lib/intelligence/conversationStatus.js";
+import { parseAssistantMarkdown } from "../lib/intelligence/assistantMarkdown.js";
 
 const STARTERS = [
   "Help me prepare a BOQ for a residential building.",
@@ -71,8 +77,17 @@ function canonicalContext(value) {
   return value;
 }
 
-function modelContextForResult(result) {
+function modelContextForResult(result, workflow = {}) {
   return {
+    projectWorkflow: {
+      projectId: workflow.projectId || null,
+      workflowContextId: workflow.workflowContextId || null,
+      projectContext: workflow.projectContext || {},
+      existingItems: Array.isArray(workflow.existingItems) ? workflow.existingItems.slice(0, 20) : [],
+      boqItemCount: Array.isArray(workflow.existingItems) ? workflow.existingItems.length : 0,
+      existingSections: Array.isArray(workflow.existingSections) ? workflow.existingSections.slice(0, 20) : [],
+      documentContext: workflow.documentContext || null,
+    },
     intent: {
       intentId: result.intent?.intentId,
       resolution: result.intent?.resolution,
@@ -94,6 +109,56 @@ function modelContextForResult(result) {
       },
     } : null,
   };
+}
+
+function deterministicInputsForResult(result) {
+  if (result?.taskResult?.understood?.taskId !== "rate-analysis") return undefined;
+  const evidence = result.taskResult.evidence?.userProvided;
+  if (!Array.isArray(evidence)) return undefined;
+  const rateRequest = evidence.find((entry) => entry.fieldId === "rateItem")?.value;
+  const rateBuildUp = evidence.find((entry) =>
+    entry.fieldId === "rateEvidence" && entry.sourceReference === "request.rateBuildUp"
+  )?.value;
+  if (!rateRequest || typeof rateRequest !== "object" || !rateBuildUp || typeof rateBuildUp !== "object") return undefined;
+  return { taskId: "rate-analysis", rateRequest, rateBuildUp };
+}
+
+function localResponseProvenance(result) {
+  const sources = [];
+  if (result?.taskResult) {
+    sources.push({
+      id: "deterministic-result",
+      label: "Deterministic QS result based on supplied inputs; not independently verified by the server.",
+    });
+  }
+  const knowledgeEntries = result?.internalKnowledge?.entries || result?.knowledgeRetrieval?.entries;
+  if (Array.isArray(knowledgeEntries) && knowledgeEntries.length) {
+    sources.push({
+      id: "internal-editorial-knowledge",
+      label: "Internal QS editorial guidance; not independently verified professional advice.",
+    });
+  }
+  if (Array.isArray(result?.externalResearch?.sources) && result.externalResearch.sources.length) {
+    sources.push({
+      id: "external-research",
+      label: "External research results; source links are available for review and findings are not independently verified.",
+    });
+  }
+  if (!sources.length) {
+    sources.push({
+      id: "application-guidance",
+      label: "Thapello application guidance; no server-verified project records were used.",
+    });
+  }
+  return sources;
+}
+
+function modelFallbackNotice(payload) {
+  if (payload?.code === "rate-limit-exceeded" && Number.isSafeInteger(payload.retryAfterSeconds)) {
+    return `The AI request limit has been reached. Your local QS response is still available; please wait about ${payload.retryAfterSeconds} seconds before retrying.`;
+  }
+  if (typeof payload?.message === "string" && payload.message.trim()) return payload.message;
+  return "The model-assisted explanation could not be completed. Your local QS response remains available; you can retry.";
 }
 
 function guidedContextKey({ projectId, projectKey, workflowContextId, projectContext }) {
@@ -137,23 +202,44 @@ function ConversationResponse({
 
   const scopeHandoff = getConfirmedBoqScopeHandoff(turn);
   const boqProposal = turn.boqProposal;
+  const externalResearch = turn.result?.externalResearch;
+  const researchStatusMessage = externalResearch?.message || response.researchNotice;
+  const provenance = Array.isArray(turn.result?.modelProvenance)
+    ? turn.result.modelProvenance
+    : localResponseProvenance(turn.result);
   return (
     <article className="conversation-turn__response conversation-assistant-message">
-      <p className="conversation-assistant-message__text">{response.message}</p>
+      <FormattedAssistantText text={response.message} />
+      {response.modelNotice && (
+        <p className="conversation-research-status" role="status">{response.modelNotice}</p>
+      )}
+      {researchStatusMessage && (
+        <p className="conversation-research-status" role="status">{researchStatusMessage}</p>
+      )}
       {response.followUp && (
         <p className="conversation-assistant-message__follow-up">
           {response.followUp}
         </p>
       )}
-      {Array.isArray(turn.result?.externalResearch?.sources) && (
+      {provenance.length > 0 && (
+        <details className="conversation-context-details">
+          <summary>What this answer is based on</summary>
+          <ul>
+            {provenance.map((source) => (
+              <li key={source.id}>{source.label}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {Array.isArray(externalResearch?.sources) && externalResearch.sources.length > 0 && (
         <section className="conversation-research-sources" aria-label="External research sources">
           <h3>Published web sources</h3>
           <ul>
-            {turn.result.externalResearch.sources.map((source, index) => (
+            {externalResearch.sources.map((source, index) => (
               <li key={`${source.url}-${index}`}>
-                <a href={source.url} target="_blank" rel="noopener noreferrer">
-                  {source.title || source.publisher || "Open source"}
-                </a>
+                {hasUsableExternalResearchSources([source])
+                  ? <a href={source.url} target="_blank" rel="noopener noreferrer">{source.title || source.publisher || "Open source"}</a>
+                  : <span>{source.title || source.publisher || "Source link unavailable"}</span>}
                 {source.publisher && <span> · {source.publisher}</span>}
                 {source.publishedDate && <span> · Published {source.publishedDate}</span>}
                 <p>{source.snippet}</p>
@@ -227,6 +313,46 @@ function ConversationResponse({
         />
       )}
     </article>
+  );
+}
+
+function renderMarkdownTokens(tokens, prefix) {
+  return tokens.map((token, index) => {
+    const key = `${prefix}-${index}`;
+    if (token.type === "strong") return <strong key={key}>{token.text}</strong>;
+    if (token.type === "emphasis") return <em key={key}>{token.text}</em>;
+    if (token.type === "code") return <code key={key}>{token.text}</code>;
+    if (token.type === "link") return <a key={key} href={token.href} target="_blank" rel="noopener noreferrer">{token.text}</a>;
+    return token.text;
+  });
+}
+
+function FormattedAssistantText({ text }) {
+  return (
+    <div className="conversation-assistant-message__formatted">
+      {parseAssistantMarkdown(text).map((block, blockIndex) => {
+        const key = `markdown-${blockIndex}`;
+        if (block.type === "heading") {
+          const Heading = `h${block.level + 1}`;
+          return <Heading key={key}>{renderMarkdownTokens(block.content, key)}</Heading>;
+        }
+        if (block.type === "table") {
+          return (
+            <div className="conversation-assistant-message__table-scroll" key={key}>
+              <table>
+                <thead><tr>{block.headers.map((cell, index) => <th scope="col" key={`${key}-header-${index}`}>{renderMarkdownTokens(cell, `${key}-header-${index}`)}</th>)}</tr></thead>
+                <tbody>{block.rows.map((row, rowIndex) => <tr key={`${key}-row-${rowIndex}`}>{row.map((cell, cellIndex) => <td key={`${key}-${rowIndex}-${cellIndex}`}>{renderMarkdownTokens(cell, `${key}-${rowIndex}-${cellIndex}`)}</td>)}</tr>)}</tbody>
+              </table>
+            </div>
+          );
+        }
+        if (block.type === "list") {
+          const List = block.ordered ? "ol" : "ul";
+          return <List key={key}>{block.items.map((item, index) => <li key={`${key}-${index}`}>{renderMarkdownTokens(item, `${key}-${index}`)}</li>)}</List>;
+        }
+        return <p className="conversation-assistant-message__text" key={key}>{block.lines.map((line, index) => <span key={`${key}-${index}`}>{index > 0 && <br />}{renderMarkdownTokens(line, `${key}-${index}`)}</span>)}</p>;
+      })}
+    </div>
   );
 }
 
@@ -732,15 +858,13 @@ export default function ConversationalQsWorkspace({
       };
       const boqProposal = createConversationalBoqAction(trimmed, existingItems, proposalContext) ||
         createAnalysedRateProposal(result, proposalContext);
-      let researchUnavailable = false;
       if (shouldAttemptConversationResearch(result.intent, trimmed)) {
         if (!authenticatedUser) {
-          researchUnavailable = true;
-          result.conversationResponse = {
-            ...result.conversationResponse,
-            message: "External research requires a signed-in account. No external search was performed.",
-            evidenceClass: "external-research-unavailable",
-          };
+          result.externalResearch = { ok: false, code: "unauthorized", sources: [], message: "External research requires a signed-in account; no web search was completed." };
+          result.conversationResponse = preserveResponseWhenResearchUnavailable(
+            result.conversationResponse,
+            "External research requires a signed-in account, so no web search was completed."
+          );
         } else {
           try {
             const idToken = await authenticatedUser.getIdToken();
@@ -752,34 +876,39 @@ export default function ConversationalQsWorkspace({
               },
               body: JSON.stringify({
                 query: trimmed,
-                location: projectContext?.location || "",
+                location: typeof projectContext?.location === "string"
+                  ? projectContext.location
+                  : [
+                      projectContext?.location?.city,
+                      projectContext?.location?.municipality,
+                      projectContext?.location?.province,
+                      projectContext?.location?.country,
+                    ].filter((value) => typeof value === "string" && value.trim()).join(", "),
               }),
             });
             const research = await response.json();
             result.externalResearch = research;
             const hasUsableSources = research.ok && hasUsableExternalResearchSources(research.sources);
-            researchUnavailable = !hasUsableSources;
             result.conversationResponse = {
               ...result.conversationResponse,
-              message: [
-                research.message || result.conversationResponse?.message,
-                (result.internalKnowledge?.entries?.length || result.knowledgeRetrieval?.entries?.length)
-                  ? "I retrieved the internal QS guidance separately and labelled its editorial status below."
-                  : null,
-              ].filter(Boolean).join(" "),
               evidenceClass: hasUsableSources ? "external-source-research-unverified" : "external-research-unavailable",
             };
           } catch {
-            researchUnavailable = true;
-            result.conversationResponse = {
-              ...result.conversationResponse,
-              message: "External research could not be reached. No research findings were produced; please try again later.",
-              evidenceClass: "external-research-unavailable",
-            };
+            result.externalResearch = { ok: false, code: "research-unavailable", sources: [], message: "External research could not be completed. No web findings are available." };
+            result.conversationResponse = preserveResponseWhenResearchUnavailable(
+              result.conversationResponse,
+              "External research could not be completed, so no web findings are available."
+            );
           }
         }
       }
-      if (authenticatedUser && !modelUnavailable && !researchUnavailable) {
+      result.modelProvenance = localResponseProvenance(result);
+      if (authenticatedUser && modelUnavailable) {
+        result.conversationResponse = preserveResponseWhenModelUnavailable(
+          result.conversationResponse,
+          "Gemini is not configured for this deployment. Your local QS response remains available.",
+        );
+      } else if (authenticatedUser) {
         try {
           const idToken = await authenticatedUser.getIdToken();
           const modelResponse = await fetch("/api/intelligence", {
@@ -790,21 +919,41 @@ export default function ConversationalQsWorkspace({
             },
             body: JSON.stringify({
               request: trimmed,
-              localResult: modelContextForResult(result),
+              localResult: modelContextForResult(result, {
+                projectId,
+                workflowContextId,
+                projectContext,
+                existingItems,
+                existingSections,
+                documentContext,
+              }),
+              deterministicInputs: deterministicInputsForResult(result),
+              projectId: projectId || undefined,
+              conversationId: turnConversationId || undefined,
+              turnId: id,
             }),
           });
           const modelPayload = await modelResponse.json();
-          if (modelPayload?.code === "model-not-configured") setModelUnavailable(true);
           if (modelResponse.ok && modelPayload?.ok && modelPayload.assistantResponse?.message) {
             result.modelResponse = modelPayload.assistantResponse;
+            result.modelProvenance = Array.isArray(modelPayload.provenance) ? modelPayload.provenance : result.modelProvenance;
             result.conversationResponse = {
               ...result.conversationResponse,
               message: modelPayload.assistantResponse.message,
               followUp: modelPayload.assistantResponse.followUp || result.conversationResponse?.followUp,
             };
+          } else {
+            if (modelPayload?.code === "model-not-configured") setModelUnavailable(true);
+            result.conversationResponse = preserveResponseWhenModelUnavailable(
+              result.conversationResponse,
+              modelFallbackNotice(modelPayload),
+            );
           }
         } catch {
-          // Keep the validated local QS response when model configuration or access fails.
+          result.conversationResponse = preserveResponseWhenModelUnavailable(
+            result.conversationResponse,
+            "The AI service could not be reached. Your local QS response remains available; you can retry.",
+          );
         }
       }
       const guidedPreparation = createGuidedPreparationForIntent(
@@ -904,6 +1053,8 @@ export default function ConversationalQsWorkspace({
               externalResearch: result.externalResearch,
               internalKnowledge: result.internalKnowledge,
               knowledgeRetrieval: result.knowledgeRetrieval,
+              modelNotice: result.conversationResponse?.modelNotice || "",
+              modelProvenance: result.modelProvenance,
               guidedPreparation,
             },
             conversationId: turnConversationId,

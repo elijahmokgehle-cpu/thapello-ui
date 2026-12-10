@@ -11,7 +11,7 @@ import {
 import { questionItems } from "./conversationContinuity.js";
 
 export const CONVERSATION_ASSISTANT_VERSION = "1.0.0";
-export const CONVERSATION_MODEL_PROVIDER_STATUS = "not-configured";
+export const CONVERSATION_MODEL_PROVIDER_STATUS = "gemini-configurable";
 
 export const CONVERSATION_INTENT_CATEGORIES = Object.freeze([
   "general-qs-education",
@@ -144,9 +144,9 @@ function isExternalResearchRequest(text) {
 }
 
 export function shouldAttemptConversationResearch(intent, text = "") {
+  if (/^\s*(?:what is\s+)?-?\d+(?:\.\d+)?\s*[+*/×÷-]\s*-?\d+(?:\.\d+)?\s*\??\s*$/i.test(text)) return false;
   if (intent?.intentId === "research-source-questions" &&
       intent?.resolution === "external-research-request") return true;
-  if (/^\s*(?:what is\s+)?-?\d+(?:\.\d+)?\s*[+*/×÷-]\s*-?\d+(?:\.\d+)?\s*\??\s*$/i.test(text)) return false;
   return intent?.route === "education" &&
     (["not-found", "definition-unavailable", "partial-match"].includes(intent?.resolution) ||
       (intent?.resolution === "ambiguous" && intent?.termResult?.entries?.length === 0));
@@ -165,6 +165,28 @@ export function hasUsableExternalResearchSources(sources) {
       source.title.trim().toLowerCase() !== "untitled source" &&
       typeof source.snippet === "string" && source.snippet.trim() !== "";
   });
+}
+
+export function preserveResponseWhenResearchUnavailable(response, notice) {
+  const baseMessage = typeof response?.message === "string" ? response.message.trim() : "";
+  return {
+    ...(response || {}),
+    message: baseMessage,
+    researchNotice: typeof notice === "string" ? notice.trim() : "",
+    evidenceClass: "external-research-unavailable",
+  };
+}
+
+export function preserveResponseWhenModelUnavailable(response, notice) {
+  const baseMessage = typeof response?.message === "string" ? response.message.trim() : "";
+  const modelNotice = typeof notice === "string" && notice.trim()
+    ? notice.trim()
+    : "The model-assisted explanation could not be completed. The local QS response remains available, and any calculations shown come from Thapello's deterministic workflows.";
+  return {
+    ...(response || {}),
+    message: baseMessage,
+    modelNotice,
+  };
 }
 
 function isPriorResultExplanation(text, conversationContext) {

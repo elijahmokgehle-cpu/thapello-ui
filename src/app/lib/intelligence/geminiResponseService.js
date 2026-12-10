@@ -33,6 +33,11 @@ function extractOutputText(responseBody) {
 export async function generateGeminiResponse({
   request,
   localResult,
+  conversationHistory,
+  projectFacts,
+  commercialContext,
+  projectContextProvenance,
+  serverCalculationEvidence,
   apiKey,
   model = DEFAULT_GEMINI_MODEL,
   fetchImpl = fetch,
@@ -46,7 +51,14 @@ export async function generateGeminiResponse({
     throw new Error("invalid-model-configuration");
   }
 
-  const { context, evidenceIds } = prepareAssistantContext({ localResult });
+  const { context, evidenceIds } = prepareAssistantContext({
+    localResult,
+    conversationHistory,
+    projectFacts,
+    commercialContext,
+    projectContextProvenance,
+    serverCalculationEvidence,
+  });
   const response = await fetchImpl(
     `${GEMINI_GENERATE_CONTENT_URL}/${encodeURIComponent(model)}:generateContent`,
     {
@@ -82,5 +94,5 @@ export async function generateGeminiResponse({
   try { parsed = JSON.parse(outputText); } catch {
     throw new Error("invalid-model-response");
   }
-  return validateAssistantResponse(parsed, request, context, evidenceIds);
+  return validateAssistantResponse(parsed, context, evidenceIds);
 }

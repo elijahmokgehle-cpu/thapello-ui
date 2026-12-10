@@ -2,6 +2,7 @@ import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import { calculateBoqTotals } from "./calculateBoqTotals.js";
 import { buildBoqExportData } from "./buildBoqExportData.js";
+import { projectClassificationLabel } from "./projectPersistence.js";
 
 function assertIssuedProjectSnapshot(snapshot) {
   if (
@@ -111,9 +112,9 @@ export function buildProjectBriefModel(snapshot = {}) {
       location: project.location || "Not supplied",
       area: project.area || null,
       currency: project.currency || "R",
-      projectType: project.projectType || null,
+      projectType: projectClassificationLabel(project.projectType, project.projectTypeOtherDescription) || null,
       buildingCategory: project.buildingCategory || null,
-      constructionMethod: project.constructionMethod || null,
+      constructionMethod: projectClassificationLabel(project.constructionMethod, project.constructionMethodOtherDescription) || null,
       qualityLevel: project.qualityLevel || null,
     },
     overview: `${project.projectName || "The project"} is recorded as an issued construction BOQ for ${project.location || "a location not supplied"}. This brief summarises the project information and work items in issued BOQ version ${snapshot.version.number}.`,

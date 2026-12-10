@@ -12,6 +12,7 @@ import {
 } from "./boqItemContract.js";
 import {
   buildProjectRecord,
+  projectClassificationLabel,
   restoreProjectRecord,
 } from "./projectPersistence.js";
 import {
@@ -85,6 +86,33 @@ test("reordering BOQ rows preserves each canonical item and its calculations", (
     [60, 20]
   );
   assert.throws(() => reorderBoqItems([first], 0, 1), /existing rows/);
+});
+
+test("saving a legacy BOQ assigns permanent unique IDs that survive reordering and later saves", () => {
+  const saved = buildProjectRecord({ projectName: "Legacy", boq: [
+    createBoqItem({ name: "Concrete", qty: 2, unit: "m3", pricingBasis: "manual", manualRate: 10 }),
+    createBoqItem({ name: "Roofing", qty: 3, unit: "m2", pricingBasis: "manual", manualRate: 20 }),
+  ] });
+  const ids = saved.boq.map((item) => item.id);
+  assert.equal(new Set(ids).size, 2);
+  assert.ok(ids.every((id) => typeof id === "string" && id.length > 0));
+  const reordered = buildProjectRecord({ ...saved, boq: [saved.boq[1], saved.boq[0]] });
+  assert.deepEqual(reordered.boq.map((item) => item.id), [ids[1], ids[0]]);
+  assert.throws(() => buildProjectRecord({ ...saved, boq: [{ ...saved.boq[0] }, { ...saved.boq[1], id: saved.boq[0].id }] }), /duplicate item identifiers/);
+});
+
+test("saving an issued BOQ preserves and persists IDs in the active immutable version snapshot", () => {
+  let nextId = 0;
+  const options = { userId: "user-1", idFactory: () => `persist-${++nextId}`, now: () => new Date("2026-03-20") };
+  const item = createBoqItem({ name: "Legacy line", qty: 1, unit: "item", pricingBasis: "manual", manualRate: 10 });
+  const draft = createBoqWorkflow(options);
+  const ready = submitBoqForReview(draft, options);
+  const reviewed = markBoqReviewed(ready, options);
+  const approved = approveBoqVersion(reviewed, { ...options, items: [item] });
+  const issued = issueBoqVersion(approved, { ...options, items: [item], projectId: "project-issued", projectSnapshot: {} });
+  const saved = buildProjectRecord({ projectName: "Issued", boq: issued.issuedVersions[0].items, boqWorkflow: issued });
+  assert.equal(saved.boq[0].id, saved.boqWorkflow.issuedVersions[0].items[0].id);
+  assert.ok(saved.boq[0].id);
 });
 
 test("manual and component pricing recalculate from inputs without compounding margin", () => {
@@ -237,6 +265,25 @@ test("save and reopen preserve project and item inputs and recompute derived val
   assert.equal(reopened.boq[0].rate, 55.55555555555556);
   assert.equal(reopened.boq[0].total, 555.5555555555555);
   assert.equal(reopened.confirmedGrandTotal, record.confirmedGrandTotal);
+});
+
+test("Other project type and construction method descriptions remain optional and survive reopening", () => {
+  const record = buildProjectRecord({
+    projectName: "Custom project",
+    projectType: "Other",
+    projectTypeOtherDescription: "Public transport facility",
+    constructionMethod: "Other",
+    constructionMethodOtherDescription: "",
+    boq: [],
+  });
+  const reopened = restoreProjectRecord(JSON.parse(JSON.stringify(record)));
+  assert.equal(reopened.projectType, "Other");
+  assert.equal(reopened.projectTypeOtherDescription, "Public transport facility");
+  assert.equal(reopened.constructionMethod, "Other");
+  assert.equal(reopened.constructionMethodOtherDescription, undefined);
+  assert.equal(projectClassificationLabel(reopened.projectType, reopened.projectTypeOtherDescription), "Other: Public transport facility");
+  assert.equal(projectClassificationLabel(reopened.constructionMethod, reopened.constructionMethodOtherDescription), "Other");
+  assert.equal(projectClassificationLabel("Commercial", "unused description"), "Commercial");
 });
 
 test("saved projects retain a transferred conversation scope and its provenance", () => {

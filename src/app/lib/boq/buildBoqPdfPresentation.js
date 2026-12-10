@@ -70,6 +70,7 @@ export function buildBoqPdfPresentation({
       "Other cost rate",
       "Base rate",
       "Margin",
+      "Margin %",
       "Final rate",
       "Line amount",
       "Status",
@@ -94,6 +95,9 @@ export function buildBoqPdfPresentation({
         : "Not available",
       Number.isFinite(item.marginAmount)
         ? formatAmount(item.marginAmount, currency)
+        : "Not available",
+      Number.isFinite(item.marginPercent)
+        ? `${item.marginPercent.toFixed(2)}%`
         : "Not available",
       item.pricingStatus === "complete"
         ? formatAmount(item.rate, currency)

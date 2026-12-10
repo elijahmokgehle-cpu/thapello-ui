@@ -6,12 +6,30 @@ import {
 import {
   getCurrentIssuedBoqVersion,
   normalizeBoqWorkflow,
+  createBoqIdentifier,
 } from "./boqLifecycle.js";
 
 export const PROJECT_SCHEMA_VERSION = 2;
 
+export function projectClassificationLabel(value, otherDescription) {
+  const classification = typeof value === "string" ? value.trim() : "";
+  if (classification !== "Other") return classification;
+  const description = typeof otherDescription === "string" ? otherDescription.trim() : "";
+  return description ? `Other: ${description}` : "Other";
+}
+
 function normalizeItems(items) {
   return Array.isArray(items) ? items.map(normalizeBoqItem) : [];
+}
+
+function assignPermanentItemIds(items = []) {
+  const seen = new Set();
+  return items.map((item) => {
+    const id = typeof item?.id === "string" && item.id.trim() ? item.id.trim() : createBoqIdentifier("line");
+    if (seen.has(id)) throw new TypeError("This BOQ contains duplicate item identifiers. Resolve the duplicate IDs before saving so linked commercial records remain unambiguous.");
+    seen.add(id);
+    return { ...item, id };
+  });
 }
 
 /**
@@ -22,9 +40,20 @@ function normalizeItems(items) {
  * @returns {Object}
  */
 export function buildProjectRecord(project = {}) {
-  const boqWorkflow = normalizeBoqWorkflow(project.boqWorkflow);
+  let boqWorkflow = normalizeBoqWorkflow(project.boqWorkflow);
   const issuedVersion = getCurrentIssuedBoqVersion(boqWorkflow);
-  const items = normalizeItems(issuedVersion?.items ?? project.boq);
+  const items = assignPermanentItemIds(normalizeItems(issuedVersion?.items ?? project.boq));
+  if (boqWorkflow) {
+    boqWorkflow = {
+      ...boqWorkflow,
+      issuedVersions: boqWorkflow.issuedVersions.map((version) => ({
+        ...version,
+        items: version.id === boqWorkflow.currentVersion.id && boqWorkflow.currentVersion.status === "issued"
+          ? items
+          : assignPermanentItemIds(version.items),
+      })),
+    };
+  }
   const totals = calculateBoqTotals(items);
   const record = {
     ...project,
@@ -33,6 +62,9 @@ export function buildProjectRecord(project = {}) {
     confirmedGrandTotal: totals.confirmedGrandTotal,
     grandTotal: totals.confirmedGrandTotal,
   };
+  for (const field of ["projectTypeOtherDescription", "constructionMethodOtherDescription"]) {
+    if (typeof record[field] === "string" && !record[field].trim()) delete record[field];
+  }
   if (boqWorkflow) record.boqWorkflow = boqWorkflow;
   else delete record.boqWorkflow;
   return record;
