@@ -1,11 +1,9 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { createCommercialPostHandler } from "../../lib/commercial/commercialRouteHandlers.js";
 import { savePaymentCertificateTransaction } from "../../lib/paymentCertificates/paymentCertificateServerOperations.js";
-import { getFirebaseAdminAuth, getFirebaseAdminFirestore } from "../../lib/firebaseAdmin.js";
-
 export const runtime = "nodejs";
 
-export function createPaymentCertificatePostHandler({ getAuth = getFirebaseAdminAuth, getDb = getFirebaseAdminFirestore, now } = {}) {
+export function createPaymentCertificatePostHandler({ getAuth, getDb, now } = {}) {
   return createCommercialPostHandler({
     getAuth,
     getDb,

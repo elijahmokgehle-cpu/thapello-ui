@@ -1,11 +1,9 @@
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { createCommercialPostHandler } from "../../lib/commercial/commercialRouteHandlers.js";
 import { createCostReportingEntryTransaction, createRegisterAdjustmentTransaction } from "../../lib/costReporting/costReportingServerOperations.js";
-import { getFirebaseAdminAuth, getFirebaseAdminFirestore } from "../../lib/firebaseAdmin.js";
-
 export const runtime = "nodejs";
 
-export function createCostReportingPostHandler({ getAuth = getFirebaseAdminAuth, getDb = getFirebaseAdminFirestore } = {}) {
+export function createCostReportingPostHandler({ getAuth, getDb } = {}) {
   return createCommercialPostHandler({
     getAuth,
     getDb,

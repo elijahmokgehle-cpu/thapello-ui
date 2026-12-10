@@ -1,11 +1,9 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { createCommercialPostHandler } from "../../../../lib/commercial/commercialRouteHandlers.js";
 import { applyVariationToBoqTransaction } from "../../../../lib/commercial/commercialServerOperations.js";
-import { getFirebaseAdminAuth, getFirebaseAdminFirestore } from "../../../../lib/firebaseAdmin.js";
-
 export const runtime = "nodejs";
 
-export function createVariationApplyPostHandler({ getAuth = getFirebaseAdminAuth, getDb = getFirebaseAdminFirestore } = {}) {
+export function createVariationApplyPostHandler({ getAuth, getDb } = {}) {
   return createCommercialPostHandler({
     getAuth,
     getDb,

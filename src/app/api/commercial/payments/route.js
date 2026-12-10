@@ -1,11 +1,9 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { createCommercialGetHandler, createCommercialPostHandler } from "../../../lib/commercial/commercialRouteHandlers.js";
 import { createPaymentTransaction, getPaymentBalances } from "../../../lib/commercial/commercialServerOperations.js";
-import { getFirebaseAdminAuth, getFirebaseAdminFirestore } from "../../../lib/firebaseAdmin.js";
-
 export const runtime = "nodejs";
 
-export function createPaymentGetHandler({ getAuth = getFirebaseAdminAuth, getDb = getFirebaseAdminFirestore } = {}) {
+export function createPaymentGetHandler({ getAuth, getDb } = {}) {
   return createCommercialGetHandler({
     getAuth,
     getDb,
@@ -13,7 +11,7 @@ export function createPaymentGetHandler({ getAuth = getFirebaseAdminAuth, getDb 
   });
 }
 
-export function createPaymentPostHandler({ getAuth = getFirebaseAdminAuth, getDb = getFirebaseAdminFirestore, now } = {}) {
+export function createPaymentPostHandler({ getAuth, getDb, now } = {}) {
   return createCommercialPostHandler({
     getAuth,
     getDb,

@@ -1,11 +1,9 @@
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { createCommercialPostHandler } from "../../lib/commercial/commercialRouteHandlers.js";
 import { createRetentionReleaseTransaction } from "../../lib/paymentCertificates/retentionServerOperations.js";
-import { getFirebaseAdminAuth, getFirebaseAdminFirestore } from "../../lib/firebaseAdmin.js";
-
 export const runtime = "nodejs";
 
-export function createRetentionReleasePostHandler({ getAuth = getFirebaseAdminAuth, getDb = getFirebaseAdminFirestore } = {}) {
+export function createRetentionReleasePostHandler({ getAuth, getDb } = {}) {
   return createCommercialPostHandler({
     getAuth, getDb, mode: "retention-release",
     operation: ({ db, uid, input }) => createRetentionReleaseTransaction({

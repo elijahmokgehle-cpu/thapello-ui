@@ -7,11 +7,9 @@ import {
   createCommercialRecordTransaction,
   listCommercialRecordsForOwner,
 } from "../../../lib/commercial/commercialServerOperations.js";
-import { getFirebaseAdminAuth, getFirebaseAdminFirestore } from "../../../lib/firebaseAdmin.js";
-
 export const runtime = "nodejs";
 
-export function createCommercialRecordsGetHandler({ getAuth = getFirebaseAdminAuth, getDb = getFirebaseAdminFirestore } = {}) {
+export function createCommercialRecordsGetHandler({ getAuth, getDb } = {}) {
   return createCommercialGetHandler({
     getAuth,
     getDb,
@@ -26,7 +24,7 @@ export function createCommercialRecordsGetHandler({ getAuth = getFirebaseAdminAu
   });
 }
 
-export function createCommercialRecordsPostHandler({ getAuth = getFirebaseAdminAuth, getDb = getFirebaseAdminFirestore } = {}) {
+export function createCommercialRecordsPostHandler({ getAuth, getDb } = {}) {
   return createCommercialPostHandler({
     getAuth,
     getDb,

@@ -11,6 +11,25 @@ function request(body, headers = {}) {
   });
 }
 
+function accountAccessDb(accessRecord, expectedUid) {
+  return {
+    collection(name) {
+      assert.equal(name, "adminAccountAccess");
+      return {
+        doc(uid) {
+          assert.equal(uid, expectedUid);
+          return {
+            get: async () => ({
+              exists: accessRecord !== null,
+              data: () => accessRecord,
+            }),
+          };
+        },
+      };
+    },
+  };
+}
+
 test("commercial route rejects missing and invalid or expired Firebase tokens", async () => {
   const handler = createCommercialPostHandler({
     getAuth: () => ({ verifyIdToken: async () => { throw new Error("bad or expired token"); } }),
@@ -26,13 +45,15 @@ test("commercial route rejects missing and invalid or expired Firebase tokens", 
 
 test("commercial route derives the owner from verified identity and sanitizes the request", async () => {
   let received;
+  let accessCheck;
   const handler = createCommercialPostHandler({
     getAuth: () => ({ verifyIdToken: async (token, checkRevoked) => {
       assert.equal(token, "valid-token");
       assert.equal(checkRevoked, true);
-      return { uid: "verified-user" };
+      return { uid: "verified-user", auth_time: 123 };
     } }),
     getDb: () => ({ marker: true }),
+    checkAccountAccess: async (...args) => { accessCheck = args; return true; },
     mode: "payment",
     operation: async (args) => { received = args; return { paymentId: "PAY-1" }; },
   });
@@ -41,6 +62,7 @@ test("commercial route derives the owner from verified identity and sanitizes th
   }));
   assert.equal(response.status, 201);
   assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(accessCheck, [{ marker: true }, "verified-user", 123]);
   assert.deepEqual(received, {
     db: { marker: true }, uid: "verified-user", input: { ownerId: "forged-user", paymentAmount: 100 },
     idempotencyKey: "retry-token-123",
@@ -75,8 +97,8 @@ test("commercial route rejects malformed and oversized request bodies", async ()
 test("commercial balance reads require a verified user and use the verified UID", async () => {
   let requestedUid;
   const handler = createCommercialGetHandler({
-    getAuth: () => ({ verifyIdToken: async () => ({ uid: "balance-owner" }) }),
-    getDb: () => ({ marker: true }),
+    getAuth: () => ({ verifyIdToken: async () => ({ uid: "balance-owner", auth_time: 300 }) }),
+    getDb: () => accountAccessDb(null, "balance-owner"),
     operation: async ({ uid }) => { requestedUid = uid; return { "invoice-1": { paidTotalCents: 2500 } }; },
   });
   const response = await handler(new Request("http://localhost/api/commercial/payments", {
@@ -85,6 +107,45 @@ test("commercial balance reads require a verified user and use the verified UID"
   assert.equal(response.status, 200);
   assert.equal(requestedUid, "balance-owner");
   assert.deepEqual((await response.json()).balances["invoice-1"], { paidTotalCents: 2500 });
+});
+
+test("commercial reads and writes reject disabled accounts before performing operations", async () => {
+  const db = accountAccessDb({ enabled: false, validAfterSeconds: 100 }, "locked-user");
+  const getAuth = () => ({
+    verifyIdToken: async () => ({ uid: "locked-user", auth_time: 200 }),
+  });
+  const operation = async () => assert.fail("disabled account operation must not run");
+  const getHandler = createCommercialGetHandler({ getAuth, getDb: () => db, operation });
+  const postHandler = createCommercialPostHandler({ getAuth, getDb: () => db, operation });
+
+  const getResponse = await getHandler(new Request("http://localhost/api/commercial/records", {
+    headers: { Authorization: "Bearer valid-token" },
+  }));
+  const postResponse = await postHandler(request({ kind: "quotation" }, {
+    Authorization: "Bearer valid-token",
+  }));
+
+  assert.equal(getResponse.status, 403);
+  assert.equal((await getResponse.json()).code, "account-disabled");
+  assert.equal(postResponse.status, 403);
+  assert.equal((await postResponse.json()).code, "account-disabled");
+});
+
+test("commercial routes fail closed when account access cannot be checked", async () => {
+  const handler = createCommercialGetHandler({
+    getAuth: () => ({ verifyIdToken: async () => ({ uid: "user-a", auth_time: 200 }) }),
+    getDb: () => ({}),
+    checkAccountAccess: async () => { throw new Error("private database detail"); },
+    operation: async () => assert.fail("must not run"),
+  });
+  const response = await handler(new Request("http://localhost/api/commercial/records", {
+    headers: { Authorization: "Bearer valid-token" },
+  }));
+
+  assert.equal(response.status, 503);
+  const body = await response.text();
+  assert.equal(JSON.parse(body).code, "account-access-unavailable");
+  assert.doesNotMatch(body, /private database detail/);
 });
 
 test("authenticated decision requests record the verified user as the decision author", async () => {
@@ -103,9 +164,10 @@ test("authenticated decision requests record the verified user as the decision a
     getAuth: () => ({ verifyIdToken: async (token, checkRevoked) => {
       assert.equal(token, "decision-token");
       assert.equal(checkRevoked, true);
-      return { uid: "verified-owner" };
+      return { uid: "verified-owner", auth_time: 300 };
     } }),
     getDb: () => db,
+    checkAccountAccess: async () => true,
     mode: "decision",
     operation: (args) => recordCommercialDecisionTransaction({
       ...args,
