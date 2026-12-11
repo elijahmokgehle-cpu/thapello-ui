@@ -1,5 +1,6 @@
 import { readBoundedRequestBody } from "../http/readBoundedRequestBody.js";
 import { isAccountAccessAllowed } from "../admin/accountAccess.js";
+import { getFirebaseAdminAuth, getFirebaseAdminFirestore } from "../firebaseAdmin.js";
 
 const json = (body, status = 200) => Response.json(body, {
   status,
@@ -23,14 +24,7 @@ const SAFE_ERROR_CODES = new Set([
   "app/invalid-credential",
   "app/no-app",
   "auth/invalid-credential",
-  "firebase-admin/app-initialization-failed",
-  "firebase-admin/app-module-load-failed",
-  "firebase-admin/auth-instance-failed",
   "firebase-admin/auth-initialization-failed",
-  "firebase-admin/auth-module-load-failed",
-  "firebase-admin/firestore-instance-failed",
-  "firebase-admin/firestore-module-load-failed",
-  "firebase-admin/module-load-failed",
   "ERR_INVALID_ARG_TYPE",
   "ERR_INVALID_ARG_VALUE",
   "ERR_MODULE_NOT_FOUND",
@@ -54,22 +48,8 @@ function getFirebaseAdminErrorSummary(error) {
   const rawMessage = typeof error?.message === "string" ? error.message : "";
   let message = "Firebase Admin initialization failed.";
 
-  if (code === "firebase-admin/module-load-failed") {
-    message = "Firebase Admin module loading failed.";
-  } else if (code === "firebase-admin/auth-initialization-failed") {
+  if (code === "firebase-admin/auth-initialization-failed") {
     message = "Firebase Admin auth instance initialization failed.";
-  } else if (code === "firebase-admin/app-module-load-failed") {
-    message = "Firebase Admin app SDK module loading failed.";
-  } else if (code === "firebase-admin/app-initialization-failed") {
-    message = "Firebase Admin app initialization failed.";
-  } else if (code === "firebase-admin/auth-module-load-failed") {
-    message = "Firebase Admin Auth SDK module loading failed.";
-  } else if (code === "firebase-admin/auth-instance-failed") {
-    message = "Firebase Admin Auth instance creation failed.";
-  } else if (code === "firebase-admin/firestore-module-load-failed") {
-    message = "Firebase Admin Firestore SDK module loading failed.";
-  } else if (code === "firebase-admin/firestore-instance-failed") {
-    message = "Firebase Admin Firestore instance creation failed.";
   } else if (/Firebase Admin is not configured/i.test(rawMessage)) {
     message = "Required Firebase Admin configuration is missing.";
   } else if (/Firebase Admin and client Firebase project IDs must match/i.test(rawMessage)) {
@@ -113,31 +93,12 @@ function logFirebaseAdminInitializationFailure(error) {
   );
 }
 
-class FirebaseAdminInitializationError extends Error {
-  constructor(code, cause) {
-    super("Firebase Admin initialization failed.", { cause });
-    this.name = "FirebaseAdminInitializationError";
-    this.code = code;
-  }
-}
-
 async function defaultGetAuth() {
-  let firebaseAdmin;
-  try {
-    firebaseAdmin = await import("../firebaseAdmin.js");
-  } catch (error) {
-    throw new FirebaseAdminInitializationError("firebase-admin/module-load-failed", error);
-  }
-  try {
-    return await firebaseAdmin.getFirebaseAdminAuth();
-  } catch (error) {
-    throw new FirebaseAdminInitializationError("firebase-admin/auth-initialization-failed", error);
-  }
+  return getFirebaseAdminAuth();
 }
 
 async function defaultGetDb() {
-  const { getFirebaseAdminFirestore } = await import("../firebaseAdmin.js");
-  return await getFirebaseAdminFirestore();
+  return getFirebaseAdminFirestore();
 }
 
 async function parseBody(request, maximumBytes) {

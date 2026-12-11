@@ -7,6 +7,7 @@ import { loadOwnedProjectContext, loadProjectCommercialContext } from "../../lib
 import { processQsTask } from "../../lib/intelligence/qsTaskEngine.js";
 import { readBoundedRequestBody } from "../../lib/http/readBoundedRequestBody.js";
 import { runWithRouteDeadline } from "../../lib/http/routeDeadline.js";
+import { getFirebaseAdminFirestore } from "../../lib/firebaseAdmin.js";
 
 export const runtime = "nodejs";
 
@@ -20,7 +21,6 @@ const MAX_BODY_BYTES = 30_000;
 const ROUTE_TIMEOUT_MS = 12000;
 
 async function getFirebaseAdminDb() {
-  const { getFirebaseAdminFirestore } = await import("../../lib/firebaseAdmin.js");
   return getFirebaseAdminFirestore();
 }
 

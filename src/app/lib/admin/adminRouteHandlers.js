@@ -1,5 +1,6 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { readBoundedRequestBody } from "../http/readBoundedRequestBody.js";
+import { getFirebaseAdminAuth, getFirebaseAdminFirestore } from "../firebaseAdmin.js";
 import { normalizePlatformRole, PLATFORM_ROLES } from "./platformRoles.js";
 import {
   getAdminAuditHistory,
@@ -23,12 +24,10 @@ function routeError(status, code, message) {
 }
 
 async function defaultGetAuth() {
-  const { getFirebaseAdminAuth } = await import("../firebaseAdmin.js");
   return getFirebaseAdminAuth();
 }
 
 async function defaultGetDb() {
-  const { getFirebaseAdminFirestore } = await import("../firebaseAdmin.js");
   return getFirebaseAdminFirestore();
 }
 

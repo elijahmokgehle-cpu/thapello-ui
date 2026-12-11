@@ -157,52 +157,6 @@ test("commercial route logs bounded sanitized initialization cause details", asy
   assert.doesNotMatch(JSON.stringify(logs), /internal detail containing a credential/);
 });
 
-test("commercial route identifies sanitized Firebase Admin initialization stages", async () => {
-  const rawCause = new Error("runtime detail with opaque-token");
-  const stageFailure = new Error("Firebase Admin initialization failed.", { cause: rawCause });
-  stageFailure.name = "FirebaseAdminInitializationError";
-  stageFailure.code = "firebase-admin/auth-module-load-failed";
-  const failure = new Error("Firebase Admin initialization failed.", { cause: stageFailure });
-  failure.name = "FirebaseAdminInitializationError";
-  failure.code = "firebase-admin/auth-initialization-failed";
-  const handler = createCommercialGetHandler({
-    getAuth: () => { throw failure; },
-    getDb: () => assert.fail("Firebase Admin initialization must stop the request"),
-    operation: async () => assert.fail("must not run"),
-  });
-  const logs = [];
-  const originalError = console.error;
-  console.error = (...args) => logs.push(args);
-
-  try {
-    await handler(new Request("http://localhost/api/commercial/records", {
-      headers: { Authorization: "Bearer valid-token" },
-    }));
-  } finally {
-    console.error = originalError;
-  }
-
-  assert.deepEqual(logs, [[
-    "Commercial Firebase Admin initialization failed",
-    {
-      type: "FirebaseAdminInitializationError",
-      code: "firebase-admin/auth-initialization-failed",
-      message: "Firebase Admin auth instance initialization failed.",
-      cause: {
-        type: "FirebaseAdminInitializationError",
-        code: "firebase-admin/auth-module-load-failed",
-        message: "Firebase Admin Auth SDK module loading failed.",
-        cause: {
-          type: "Error",
-          code: "unknown",
-          message: "Firebase Admin initialization failed.",
-        },
-      },
-    },
-  ]]);
-  assert.doesNotMatch(JSON.stringify(logs), /runtime detail with opaque-token/);
-});
-
 test("commercial balance reads suppress unsafe initialization error details", async () => {
   const failure = new Error("FIREBASE_ADMIN_PRIVATE_KEY=secret-value");
   failure.name = "FIREBASE_ADMIN_PRIVATE_KEY";

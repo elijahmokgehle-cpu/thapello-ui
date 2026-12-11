@@ -4,6 +4,7 @@ import { reserveAiUsage } from "../../lib/intelligence/aiUsageLimiter.js";
 import { isAccountAccessAllowed } from "../../lib/admin/accountAccess.js";
 import { readBoundedRequestBody } from "../../lib/http/readBoundedRequestBody.js";
 import { runWithRouteDeadline } from "../../lib/http/routeDeadline.js";
+import { getFirebaseAdminFirestore } from "../../lib/firebaseAdmin.js";
 
 export const runtime = "nodejs";
 const MAX_RESEARCH_REQUEST_BYTES = 16 * 1024;
@@ -20,7 +21,6 @@ const json = (body, status = 200) => Response.json(body, {
 });
 
 async function getFirebaseAdminDb() {
-  const { getFirebaseAdminFirestore } = await import("../../lib/firebaseAdmin.js");
   return getFirebaseAdminFirestore();
 }
 
