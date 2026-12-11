@@ -1,4 +1,7 @@
+import { createRequire } from "node:module";
+
 const ADMIN_APP_NAME = "thapello-admin";
+const require = createRequire(import.meta.url);
 
 function initializationError(code, cause) {
   const error = new Error("Firebase Admin initialization failed.", { cause });
@@ -10,7 +13,7 @@ function initializationError(code, cause) {
 export async function getFirebaseAdminApp(env = process.env) {
   let appSdk;
   try {
-    appSdk = await import("firebase-admin/app");
+    appSdk = require("firebase-admin/app");
   } catch (error) {
     throw initializationError("firebase-admin/app-module-load-failed", error);
   }
@@ -60,7 +63,7 @@ export async function getFirebaseAdminApp(env = process.env) {
 export async function getFirebaseAdminAuth(env = process.env) {
   let authSdk;
   try {
-    authSdk = await import("firebase-admin/auth");
+    authSdk = require("firebase-admin/auth");
   } catch (error) {
     throw initializationError("firebase-admin/auth-module-load-failed", error);
   }
@@ -75,7 +78,7 @@ export async function getFirebaseAdminAuth(env = process.env) {
 export async function getFirebaseAdminFirestore(env = process.env) {
   let firestoreSdk;
   try {
-    firestoreSdk = await import("firebase-admin/firestore");
+    firestoreSdk = require("firebase-admin/firestore");
   } catch (error) {
     throw initializationError("firebase-admin/firestore-module-load-failed", error);
   }
