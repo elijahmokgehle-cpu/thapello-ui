@@ -1,6 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  serverExternalPackages: ["firebase-admin"],
+  transpilePackages: ["firebase-admin"],
 };
 
 export default nextConfig;
