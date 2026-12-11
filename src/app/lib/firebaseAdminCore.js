@@ -1,7 +1,20 @@
 const ADMIN_APP_NAME = "thapello-admin";
 
+function initializationError(code, cause) {
+  const error = new Error("Firebase Admin initialization failed.", { cause });
+  error.name = "FirebaseAdminInitializationError";
+  error.code = code;
+  return error;
+}
+
 export async function getFirebaseAdminApp(env = process.env) {
-  const { getApps, initializeApp, cert } = await import("firebase-admin/app");
+  let appSdk;
+  try {
+    appSdk = await import("firebase-admin/app");
+  } catch (error) {
+    throw initializationError("firebase-admin/app-module-load-failed", error);
+  }
+  const { getApps, initializeApp, cert } = appSdk;
   const existing = getApps().find((app) => app.name === ADMIN_APP_NAME);
   if (existing) return existing;
 
@@ -14,7 +27,13 @@ export async function getFirebaseAdminApp(env = process.env) {
   }
   const projectId = env.FIREBASE_ADMIN_PROJECT_ID || env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
   const emulatorMode = env.NODE_ENV !== "production" && Boolean(env.FIRESTORE_EMULATOR_HOST);
-  if (emulatorMode && projectId) return initializeApp({ projectId }, ADMIN_APP_NAME);
+  if (emulatorMode && projectId) {
+    try {
+      return initializeApp({ projectId }, ADMIN_APP_NAME);
+    } catch (error) {
+      throw initializationError("firebase-admin/app-initialization-failed", error);
+    }
+  }
 
   const clientEmail = env.FIREBASE_ADMIN_CLIENT_EMAIL;
   const privateKey = env.FIREBASE_ADMIN_PRIVATE_KEY?.replace(/\\n/g, "\n");
@@ -28,18 +47,42 @@ export async function getFirebaseAdminApp(env = process.env) {
     throw new Error(`Firebase Admin is not configured. Set: ${missing.join(", ")}.`);
   }
 
-  return initializeApp({
-    credential: cert({ projectId, clientEmail, privateKey }),
-    projectId,
-  }, ADMIN_APP_NAME);
+  try {
+    return initializeApp({
+      credential: cert({ projectId, clientEmail, privateKey }),
+      projectId,
+    }, ADMIN_APP_NAME);
+  } catch (error) {
+    throw initializationError("firebase-admin/app-initialization-failed", error);
+  }
 }
 
 export async function getFirebaseAdminAuth(env = process.env) {
-  const { getAuth } = await import("firebase-admin/auth");
-  return getAuth(await getFirebaseAdminApp(env));
+  let authSdk;
+  try {
+    authSdk = await import("firebase-admin/auth");
+  } catch (error) {
+    throw initializationError("firebase-admin/auth-module-load-failed", error);
+  }
+  try {
+    return authSdk.getAuth(await getFirebaseAdminApp(env));
+  } catch (error) {
+    if (error?.name === "FirebaseAdminInitializationError") throw error;
+    throw initializationError("firebase-admin/auth-instance-failed", error);
+  }
 }
 
 export async function getFirebaseAdminFirestore(env = process.env) {
-  const { getFirestore } = await import("firebase-admin/firestore");
-  return getFirestore(await getFirebaseAdminApp(env));
+  let firestoreSdk;
+  try {
+    firestoreSdk = await import("firebase-admin/firestore");
+  } catch (error) {
+    throw initializationError("firebase-admin/firestore-module-load-failed", error);
+  }
+  try {
+    return firestoreSdk.getFirestore(await getFirebaseAdminApp(env));
+  } catch (error) {
+    if (error?.name === "FirebaseAdminInitializationError") throw error;
+    throw initializationError("firebase-admin/firestore-instance-failed", error);
+  }
 }

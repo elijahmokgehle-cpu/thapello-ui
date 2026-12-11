@@ -23,7 +23,13 @@ const SAFE_ERROR_CODES = new Set([
   "app/invalid-credential",
   "app/no-app",
   "auth/invalid-credential",
+  "firebase-admin/app-initialization-failed",
+  "firebase-admin/app-module-load-failed",
+  "firebase-admin/auth-instance-failed",
   "firebase-admin/auth-initialization-failed",
+  "firebase-admin/auth-module-load-failed",
+  "firebase-admin/firestore-instance-failed",
+  "firebase-admin/firestore-module-load-failed",
   "firebase-admin/module-load-failed",
   "ERR_INVALID_ARG_TYPE",
   "ERR_INVALID_ARG_VALUE",
@@ -52,6 +58,18 @@ function getFirebaseAdminErrorSummary(error) {
     message = "Firebase Admin module loading failed.";
   } else if (code === "firebase-admin/auth-initialization-failed") {
     message = "Firebase Admin auth instance initialization failed.";
+  } else if (code === "firebase-admin/app-module-load-failed") {
+    message = "Firebase Admin app SDK module loading failed.";
+  } else if (code === "firebase-admin/app-initialization-failed") {
+    message = "Firebase Admin app initialization failed.";
+  } else if (code === "firebase-admin/auth-module-load-failed") {
+    message = "Firebase Admin Auth SDK module loading failed.";
+  } else if (code === "firebase-admin/auth-instance-failed") {
+    message = "Firebase Admin Auth instance creation failed.";
+  } else if (code === "firebase-admin/firestore-module-load-failed") {
+    message = "Firebase Admin Firestore SDK module loading failed.";
+  } else if (code === "firebase-admin/firestore-instance-failed") {
+    message = "Firebase Admin Firestore instance creation failed.";
   } else if (/Firebase Admin is not configured/i.test(rawMessage)) {
     message = "Required Firebase Admin configuration is missing.";
   } else if (/Firebase Admin and client Firebase project IDs must match/i.test(rawMessage)) {
