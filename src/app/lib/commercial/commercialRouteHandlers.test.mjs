@@ -115,6 +115,48 @@ test("commercial route logs a sanitized Firebase Admin initialization category",
   assert.doesNotMatch(JSON.stringify(logs), /private-material|BEGIN PRIVATE KEY/);
 });
 
+test("commercial route logs bounded sanitized initialization cause details", async () => {
+  const cause = Object.assign(new TypeError("internal detail containing a credential"), {
+    code: "ERR_INVALID_ARG_TYPE",
+  });
+  const failure = new Error("Firebase Admin initialization failed.", { cause });
+  failure.name = "FirebaseAdminInitializationError";
+  failure.code = "firebase-admin/auth-initialization-failed";
+  const handler = createCommercialGetHandler({
+    getAuth: () => { throw failure; },
+    getDb: () => assert.fail("Firebase Admin initialization must stop the request"),
+    operation: async () => assert.fail("must not run"),
+  });
+  const logs = [];
+  const originalError = console.error;
+  console.error = (...args) => logs.push(args);
+
+  let response;
+  try {
+    response = await handler(new Request("http://localhost/api/commercial/records", {
+      headers: { Authorization: "Bearer valid-token" },
+    }));
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(response.status, 503);
+  assert.deepEqual(logs, [[
+    "Commercial Firebase Admin initialization failed",
+    {
+      type: "FirebaseAdminInitializationError",
+      code: "firebase-admin/auth-initialization-failed",
+      message: "Firebase Admin auth instance initialization failed.",
+      cause: {
+        type: "TypeError",
+        code: "ERR_INVALID_ARG_TYPE",
+        message: "Firebase Admin rejected the configured credential.",
+      },
+    },
+  ]]);
+  assert.doesNotMatch(JSON.stringify(logs), /internal detail containing a credential/);
+});
+
 test("commercial balance reads suppress unsafe initialization error details", async () => {
   const failure = new Error("FIREBASE_ADMIN_PRIVATE_KEY=secret-value");
   failure.name = "FIREBASE_ADMIN_PRIVATE_KEY";

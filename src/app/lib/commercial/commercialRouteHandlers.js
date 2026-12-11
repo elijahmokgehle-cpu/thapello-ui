@@ -13,6 +13,7 @@ const SAFE_ERROR_TYPES = new Set([
   "ReferenceError",
   "SyntaxError",
   "FirebaseAppError",
+  "FirebaseAdminInitializationError",
   "FirebaseError",
 ]);
 
@@ -22,6 +23,8 @@ const SAFE_ERROR_CODES = new Set([
   "app/invalid-credential",
   "app/no-app",
   "auth/invalid-credential",
+  "firebase-admin/auth-initialization-failed",
+  "firebase-admin/module-load-failed",
   "ERR_INVALID_ARG_TYPE",
   "ERR_INVALID_ARG_VALUE",
   "ERR_MODULE_NOT_FOUND",
@@ -39,13 +42,17 @@ function getSafeErrorCode(error) {
   return SAFE_ERROR_CODES.has(rawCode) ? rawCode : "unknown";
 }
 
-function getFirebaseAdminInitializationDiagnostic(error) {
+function getFirebaseAdminErrorSummary(error) {
   const type = SAFE_ERROR_TYPES.has(error?.name) ? error.name : "Error";
   const code = getSafeErrorCode(error);
   const rawMessage = typeof error?.message === "string" ? error.message : "";
   let message = "Firebase Admin initialization failed.";
 
-  if (/Firebase Admin is not configured/i.test(rawMessage)) {
+  if (code === "firebase-admin/module-load-failed") {
+    message = "Firebase Admin module loading failed.";
+  } else if (code === "firebase-admin/auth-initialization-failed") {
+    message = "Firebase Admin auth instance initialization failed.";
+  } else if (/Firebase Admin is not configured/i.test(rawMessage)) {
     message = "Required Firebase Admin configuration is missing.";
   } else if (/Firebase Admin and client Firebase project IDs must match/i.test(rawMessage)) {
     message = "Firebase Admin and client project IDs do not match.";
@@ -73,6 +80,14 @@ function getFirebaseAdminInitializationDiagnostic(error) {
   return { type, code, message };
 }
 
+function getFirebaseAdminInitializationDiagnostic(error, depth = 0) {
+  const diagnostic = getFirebaseAdminErrorSummary(error);
+  if (depth < 2 && error?.cause && error.cause !== error) {
+    diagnostic.cause = getFirebaseAdminInitializationDiagnostic(error.cause, depth + 1);
+  }
+  return diagnostic;
+}
+
 function logFirebaseAdminInitializationFailure(error) {
   console.error(
     "Commercial Firebase Admin initialization failed",
@@ -80,9 +95,26 @@ function logFirebaseAdminInitializationFailure(error) {
   );
 }
 
+class FirebaseAdminInitializationError extends Error {
+  constructor(code, cause) {
+    super("Firebase Admin initialization failed.", { cause });
+    this.name = "FirebaseAdminInitializationError";
+    this.code = code;
+  }
+}
+
 async function defaultGetAuth() {
-  const { getFirebaseAdminAuth } = await import("../firebaseAdmin.js");
-  return getFirebaseAdminAuth();
+  let firebaseAdmin;
+  try {
+    firebaseAdmin = await import("../firebaseAdmin.js");
+  } catch (error) {
+    throw new FirebaseAdminInitializationError("firebase-admin/module-load-failed", error);
+  }
+  try {
+    return firebaseAdmin.getFirebaseAdminAuth();
+  } catch (error) {
+    throw new FirebaseAdminInitializationError("firebase-admin/auth-initialization-failed", error);
+  }
 }
 
 async function defaultGetDb() {
