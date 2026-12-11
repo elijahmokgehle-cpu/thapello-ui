@@ -80,6 +80,76 @@ test("commercial route reports missing server credentials without exposing confi
   assert.doesNotMatch(await response.text(), /secret-value/);
 });
 
+test("commercial route logs a sanitized Firebase Admin initialization category", async () => {
+  const secret = "-----BEGIN PRIVATE KEY-----private-material";
+  const failure = Object.assign(new Error(`Failed to parse private key: ${secret}`), {
+    code: "app/invalid-credential",
+  });
+  failure.name = "FirebaseAppError";
+  const handler = createCommercialPostHandler({
+    getAuth: () => { throw failure; },
+    getDb: () => assert.fail("Firebase Admin initialization must stop the request"),
+    operation: async () => assert.fail("must not run"),
+  });
+  const logs = [];
+  const originalError = console.error;
+  console.error = (...args) => logs.push(args);
+
+  let response;
+  try {
+    response = await handler(request({}, { Authorization: "Bearer valid-token" }));
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, "server-not-configured");
+  assert.deepEqual(logs, [[
+    "Commercial Firebase Admin initialization failed",
+    {
+      type: "FirebaseAppError",
+      code: "app/invalid-credential",
+      message: "Firebase Admin private key parsing failed.",
+    },
+  ]]);
+  assert.doesNotMatch(JSON.stringify(logs), /private-material|BEGIN PRIVATE KEY/);
+});
+
+test("commercial balance reads suppress unsafe initialization error details", async () => {
+  const failure = new Error("FIREBASE_ADMIN_PRIVATE_KEY=secret-value");
+  failure.name = "FIREBASE_ADMIN_PRIVATE_KEY";
+  failure.code = "secret-value";
+  const handler = createCommercialGetHandler({
+    getAuth: () => { throw failure; },
+    getDb: () => assert.fail("Firebase Admin initialization must stop the request"),
+    operation: async () => assert.fail("must not run"),
+  });
+  const logs = [];
+  const originalError = console.error;
+  console.error = (...args) => logs.push(args);
+
+  let response;
+  try {
+    response = await handler(new Request("http://localhost/api/commercial/records", {
+      headers: { Authorization: "Bearer valid-token" },
+    }));
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, "server-not-configured");
+  assert.deepEqual(logs, [[
+    "Commercial Firebase Admin initialization failed",
+    {
+      type: "Error",
+      code: "unknown",
+      message: "Firebase Admin initialization failed.",
+    },
+  ]]);
+  assert.doesNotMatch(JSON.stringify(logs), /FIREBASE_ADMIN_PRIVATE_KEY|secret-value/);
+});
+
 test("commercial route rejects malformed and oversized request bodies", async () => {
   const handler = createCommercialPostHandler({
     getAuth: () => ({ verifyIdToken: async () => ({ uid: "user-a" }) }),
@@ -146,6 +216,33 @@ test("commercial routes fail closed when account access cannot be checked", asyn
   const body = await response.text();
   assert.equal(JSON.parse(body).code, "account-access-unavailable");
   assert.doesNotMatch(body, /private database detail/);
+});
+
+test("commercial account access diagnostics do not log unrecognized error codes", async () => {
+  const secret = "credential-like-error-code";
+  const failure = Object.assign(new Error("private diagnostic detail"), { code: secret });
+  const handler = createCommercialGetHandler({
+    getAuth: () => ({ verifyIdToken: async () => ({ uid: "user-a", auth_time: 200 }) }),
+    getDb: () => { throw failure; },
+    operation: async () => assert.fail("must not run"),
+  });
+  const logs = [];
+  const originalError = console.error;
+  console.error = (...args) => logs.push(args);
+
+  let response;
+  try {
+    response = await handler(new Request("http://localhost/api/commercial/records", {
+      headers: { Authorization: "Bearer valid-token" },
+    }));
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, "account-access-unavailable");
+  assert.deepEqual(logs, [["Commercial account access check failed", "unknown"]]);
+  assert.doesNotMatch(JSON.stringify(logs), /credential-like-error-code|private diagnostic detail/);
 });
 
 test("authenticated decision requests record the verified user as the decision author", async () => {

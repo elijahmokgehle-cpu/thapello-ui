@@ -6,6 +6,80 @@ const json = (body, status = 200) => Response.json(body, {
   headers: { "Cache-Control": "no-store" },
 });
 
+const SAFE_ERROR_TYPES = new Set([
+  "Error",
+  "TypeError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "FirebaseAppError",
+  "FirebaseError",
+]);
+
+const SAFE_ERROR_CODES = new Set([
+  "app/duplicate-app",
+  "app/invalid-app-argument",
+  "app/invalid-credential",
+  "app/no-app",
+  "auth/invalid-credential",
+  "ERR_INVALID_ARG_TYPE",
+  "ERR_INVALID_ARG_VALUE",
+  "ERR_MODULE_NOT_FOUND",
+  "ERR_OSSL_ASN1_HEADER_TOO_LONG",
+  "ERR_OSSL_EVP_UNSUPPORTED",
+  "ERR_OSSL_PEM_NO_START_LINE",
+  "ERR_OSSL_UNSUPPORTED",
+  "ERR_PACKAGE_PATH_NOT_EXPORTED",
+  "ERR_REQUIRE_ESM",
+  "MODULE_NOT_FOUND",
+]);
+
+function getSafeErrorCode(error) {
+  const rawCode = typeof error?.code === "string" ? error.code : "";
+  return SAFE_ERROR_CODES.has(rawCode) ? rawCode : "unknown";
+}
+
+function getFirebaseAdminInitializationDiagnostic(error) {
+  const type = SAFE_ERROR_TYPES.has(error?.name) ? error.name : "Error";
+  const code = getSafeErrorCode(error);
+  const rawMessage = typeof error?.message === "string" ? error.message : "";
+  let message = "Firebase Admin initialization failed.";
+
+  if (/Firebase Admin is not configured/i.test(rawMessage)) {
+    message = "Required Firebase Admin configuration is missing.";
+  } else if (/Firebase Admin and client Firebase project IDs must match/i.test(rawMessage)) {
+    message = "Firebase Admin and client project IDs do not match.";
+  } else if (
+    /private key|PEM|decoder|asn\.1/i.test(rawMessage) ||
+    code.startsWith("ERR_OSSL_")
+  ) {
+    message = "Firebase Admin private key parsing failed.";
+  } else if (
+    /cannot find (?:module|package)|module_not_found/i.test(rawMessage) ||
+    code === "ERR_MODULE_NOT_FOUND" ||
+    code === "MODULE_NOT_FOUND"
+  ) {
+    message = "Firebase Admin module loading failed.";
+  } else if (/server-only|client component/i.test(rawMessage)) {
+    message = "Firebase Admin server module was loaded in an invalid runtime context.";
+  } else if (/credential|service account|client email/i.test(rawMessage) || code === "app/invalid-credential") {
+    message = "Firebase Admin rejected the configured credential.";
+  } else if (/duplicate app|already exists/i.test(rawMessage) || code === "app/duplicate-app") {
+    message = "Firebase Admin app initialization conflicted with an existing app.";
+  } else if (/default firebase app|firebase app does not exist/i.test(rawMessage) || code === "app/no-app") {
+    message = "Firebase Admin app was not initialized.";
+  }
+
+  return { type, code, message };
+}
+
+function logFirebaseAdminInitializationFailure(error) {
+  console.error(
+    "Commercial Firebase Admin initialization failed",
+    getFirebaseAdminInitializationDiagnostic(error),
+  );
+}
+
 async function defaultGetAuth() {
   const { getFirebaseAdminAuth } = await import("../firebaseAdmin.js");
   return getFirebaseAdminAuth();
@@ -46,8 +120,7 @@ async function getAccountScopedDb(getDb, checkAccountAccess, identity) {
     }
     return { db };
   } catch (error) {
-    const code = typeof error?.code === "string" ? error.code : "account-access-check-failed";
-    console.error("Commercial account access check failed", code);
+    console.error("Commercial account access check failed", getSafeErrorCode(error));
     return {
       response: json({
         ok: false,
@@ -73,7 +146,8 @@ export function createCommercialPostHandler({
     let auth;
     try {
       auth = await getAuth();
-    } catch {
+    } catch (error) {
+      logFirebaseAdminInitializationFailure(error);
       return json({ ok: false, code: "server-not-configured", message: "This commercial operation is not configured yet. Contact support." }, 503);
     }
     let identity;
@@ -100,7 +174,7 @@ export function createCommercialPostHandler({
       const message = status < 500 && typeof error?.message === "string"
         ? error.message
         : "The commercial record could not be created. Try again or contact support.";
-      if (status >= 500) console.error("Commercial server operation failed", code);
+      if (status >= 500) console.error("Commercial server operation failed", getSafeErrorCode(error));
       return json({ ok: false, code, message }, status);
     }
   };
@@ -120,7 +194,10 @@ export function createCommercialGetHandler({
     if (!token) return json({ ok: false, code: "unauthorized", message: "Sign in to continue." }, 401);
     let auth;
     try { auth = await getAuth(); }
-    catch { return json({ ok: false, code: "server-not-configured", message: configurationMessage }, 503); }
+    catch (error) {
+      logFirebaseAdminInitializationFailure(error);
+      return json({ ok: false, code: "server-not-configured", message: configurationMessage }, 503);
+    }
     let identity;
     try { identity = await auth.verifyIdToken(token, true); }
     catch { return json({ ok: false, code: "unauthorized", message: "Your sign-in has expired. Sign in again." }, 401); }
@@ -132,7 +209,7 @@ export function createCommercialGetHandler({
       return json({ ok: true, [responseKey]: result });
     } catch (error) {
       const code = typeof error?.code === "string" ? error.code : "commercial-balances-unavailable";
-      console.error("Commercial balance read failed", code);
+      console.error("Commercial balance read failed", getSafeErrorCode(error));
       return json({ ok: false, code, message: failureMessage }, 503);
     }
   };
