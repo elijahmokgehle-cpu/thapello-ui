@@ -111,7 +111,7 @@ async function defaultGetAuth() {
     throw new FirebaseAdminInitializationError("firebase-admin/module-load-failed", error);
   }
   try {
-    return firebaseAdmin.getFirebaseAdminAuth();
+    return await firebaseAdmin.getFirebaseAdminAuth();
   } catch (error) {
     throw new FirebaseAdminInitializationError("firebase-admin/auth-initialization-failed", error);
   }
@@ -119,7 +119,7 @@ async function defaultGetAuth() {
 
 async function defaultGetDb() {
   const { getFirebaseAdminFirestore } = await import("../firebaseAdmin.js");
-  return getFirebaseAdminFirestore();
+  return await getFirebaseAdminFirestore();
 }
 
 async function parseBody(request, maximumBytes) {
